@@ -2,8 +2,8 @@
 
 Code, configurations and measured results of the article
 
-> **A survey and comparison of ReSTIR techniques for real-time rendering**
-> José Aguerre, Facultad de Ingeniería, Universidad de la República, Uruguay
+> **A survey and comparison of ReSTIR techniques for real-time rendering**<br>
+> José Aguerre, Facultad de Ingeniería, Universidad de la República, Uruguay<br>
 > *Under review at Computational Visual Media (CVM)*
 
 If you use this repository, please cite the article:
