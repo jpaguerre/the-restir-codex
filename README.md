@@ -22,7 +22,7 @@ Please also cite the original publication of every method that you use; they are
 
 ![Single frames of the kitchen scene computed by path tracing and four ReSTIR methods](docs/figures/teaser.jpg)
 
-*Single frames of the kitchen scene with the execution time and the relative mean squared error (relMSE) of the complete image. PT, path tracing; PT-R, ReSTIR PT; Splat, reservoir splatting; BDPT, ReSTIR BDPT.*
+*Single frames of the kitchen scene with the execution time and the relative mean squared error (relMSE) of the complete image. PT, path tracing; GI, ReSTIR GI; PT-R, ReSTIR PT; Splat, reservoir splatting; BDPT, ReSTIR BDPT.*
 
 ## What this is
 
