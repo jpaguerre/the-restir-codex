@@ -186,3 +186,90 @@ This does not cover material that belongs to others or derives from it:
 ## Acknowledgements
 
 We thank the authors of the evaluated methods for publishing their source code. If you find an error in the use of your method, please open an issue.
+
+## Other implementations
+
+Implementations of ReSTIR in other languages, graphics APIs and engines, for reference. **They are not part of this study: we did not run or evaluate them**, and the variants are those stated by each project or visible in its source code (December 2026). DI, direct illumination; GI, ReSTIR GI; PT, ReSTIR PT (GRIS).
+
+**Vulkan**
+
+| Project | Variants | Remarks |
+|---|---|---|
+| [Lumen](https://github.com/yuphin/Lumen) | DI, GI, PT | GLSL; framework for bidirectional techniques |
+| [Tauray](https://github.com/vga-group/tauray) | DI, PT | GLSL |
+| [RTXDI](https://github.com/NVIDIA-RTX/RTXDI) | DI, GI, PT | NVIDIA's library; HLSL, Vulkan or Direct3D 12 |
+| [kajiya](https://github.com/EmbarkStudios/kajiya) | GI | Rust and HLSL |
+| [Vulkan-ReSTIR-PT](https://github.com/HummaWhite/Vulkan-ReSTIR-PT) | GI, PT | |
+| [ReSTIR-Vulkan](https://github.com/lukedan/ReSTIR-Vulkan) | DI | GLSL |
+| [Vulkan-ReSTIR-nvvk](https://github.com/NicholasMoon/Vulkan-ReSTIR-nvvk) | DI | GLSL |
+| [Volume-ReSTIR-Vulkan](https://github.com/TheSmokeyGuys/Volume-ReSTIR-Vulkan) | volumes | GLSL |
+| [ReSTIR-SSS](https://github.com/MircoWerner/ReSTIR-SSS) | subsurface scattering | code of the publication |
+| [merian-quake](https://github.com/LDAP/merian-quake) | DI | GLSL; Quake |
+| [ReSTIR (efeklisov)](https://github.com/efeklisov/ReSTIR) | DI | Linux |
+| [prosper](https://github.com/sndels/prosper) | DI | GLSL |
+| [SpartanEngine](https://github.com/PanosK92/SpartanEngine) | PT | HLSL; game engine, Vulkan or Direct3D 12 |
+| [RayTracedGL1](https://github.com/sultim-t/RayTracedGL1) | DI, GI | library for porting games to path tracing |
+| [RTX Remix](https://github.com/NVIDIAGameWorks/dxvk-remix) | DI, GI | Slang; remastering of older games |
+| [Granite](https://github.com/Themaister/Granite) | lights and environment | GLSL |
+| [Mastering Graphics Programming with Vulkan](https://github.com/PacktPublishing/Mastering-Graphics-Programming-With-Vulkan-2nd-Edition) | GI | GLSL; code of the book |
+
+**WebGPU (WGSL)**
+
+| Project | Variants | Remarks |
+|---|---|---|
+| [RestirPT-WebGPU](https://github.com/vork/RestirPT-WebGPU) | PT, PT Enhanced | TypeScript |
+| [C2-Renderer](https://github.com/Domenicobrz/C2-Renderer) | PT | TypeScript |
+| [pmndrs/pathtracer](https://github.com/pmndrs/pathtracer) | DI, GI (experimental) | TypeScript; three.js ecosystem |
+| [web-gi](https://github.com/nemolize/web-gi) | DI, GI | TypeScript |
+| [webgl-pathtracer](https://github.com/txst54/webgl-pathtracer) | GI | runs on WebGPU despite its name |
+| [Bevy Solari](https://github.com/bevyengine/bevy/tree/main/crates/bevy_solari) | DI, GI | Rust; part of the Bevy engine |
+| [strolle](https://github.com/Patryk27/strolle) | DI, GI | Rust |
+| [bevy-hikari](https://github.com/cryscan/bevy-hikari) | temporal and spatial reuse | Rust |
+| [wgpu-pathtracer](https://github.com/gamingdoom/wgpu-pathtracer) | DI | Rust |
+| [blade](https://github.com/kvark/blade) | reservoir reuse | Rust |
+
+**WebGL 2 and OpenGL (GLSL)**
+
+| Project | Variants | Remarks |
+|---|---|---|
+| [three-realtime-rt](https://github.com/GoldwinXS/three-realtime-rt) | DI, GI (experimental) | WebGL 2; three.js |
+| [raytracer-0](https://github.com/Mourtz/raytracer-0) | ReSTIR option | WebGL 2 |
+| [Diffuse ReSTIR GI](https://www.shadertoy.com/view/Dll3zs) | GI | WebGL; Shadertoy |
+| [RoyalGL](https://github.com/ML200/RoyalGL) | caustics | OpenGL compute shaders |
+| [Alpha Piscium](https://github.com/Luna5ama/Alpha-Piscium) | screen-space GI | Minecraft shader pack |
+| [photonPT](https://github.com/Ultra119/photonPT) | DI, GI | Minecraft shader pack |
+
+**Direct3D 12 (HLSL)**
+
+| Project | Variants | Remarks |
+|---|---|---|
+| [ZetaRay](https://github.com/alipbcs/ZetaRay) | DI, GI, PT | |
+| [RTXPT](https://github.com/NVIDIA-RTX/RTXPT) | DI, GI | NVIDIA's path tracing sample |
+| [Adria](https://github.com/mateeeeeee/Adria) | DI, GI (in progress) | |
+| [Capsaicin](https://github.com/GPUOpen-LibrariesAndSDKs/Capsaicin) | world-space ReSTIR | AMD |
+| [ReSTIR (tatran5)](https://github.com/tatran5/Reservoir-Spatio-Temporal-Importance-Resampling-ReSTIR) | DI | DirectX Raytracing |
+
+**HIP, CUDA, Metal, Python and CPU**
+
+| Project | Variants | Platform |
+|---|---|---|
+| [HIPRT-Path-Tracer](https://github.com/TomClabault/HIPRT-Path-Tracer) | PT, PT Enhanced, path guiding | HIP; AMD and NVIDIA |
+| [ReSTIR-OptiX](https://github.com/PepcyCh/ReSTIR-OptiX) | DI | OptiX |
+| [CUDA ReSTIR](https://github.com/HummaWhite/ReSTIR) | DI | CUDA |
+| [Metal-PathTracer-arm64](https://github.com/dariopagliaricci/Metal-PathTracer-arm64) | DI, GI (prototype) | Metal |
+| [metal-vibe-tracer](https://github.com/gabinfor/metal-vibe-tracer) | DI, GI, PT | Metal, Swift |
+| [restirgi](https://github.com/DoeringChristian/restirgi) | GI (incomplete) | Python, Mitsuba 3 |
+| [toy-restir](https://github.com/shader-slang/slangpy-samples/tree/main/examples/toy-restir) | teaching example | Python, SlangPy |
+| [Lumen-ReSTIR-Prototype](https://github.com/LumenPT/Lumen-ReSTIR-Prototype) | prototype | C++, CPU |
+
+**Engines and applications**
+
+| Project | Variants | Platform |
+|---|---|---|
+| [TrueTrace](https://github.com/Pjbomb2/TrueTrace-Unity-Pathtracer) | GI | Unity; no ray tracing hardware required |
+| [IllusionRP](https://github.com/AkiKurisu/IllusionRP) | GI | Unity, based on RTXDI |
+| [Surface Cache GI](https://ben3d.ca/blog/how-unity-surface-cache-gi-works) | GI | Unity URP (description) |
+| [Cycles pull request](https://projects.blender.org/blender/blender/pulls/164970) | DI | Blender; work in progress |
+| [Garden Engine](https://github.com/G-A-R-D-E-N/godot) | PT | fork of Godot |
+
+The list is certainly incomplete. Please open an issue to add an implementation or to correct an entry.
