@@ -1,20 +1,67 @@
-# Python side of tools/denoise/dn.dll and access to the stored guide layers
-import sys,ctypes,re; sys.path.insert(0,'tools'); import numpy as np,run; from img import load; from PIL import Image
-D=run.R/'results/dn'; W,H=1280,720; L=None; P=lambda a:a.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-def lib():
-    global L
-    if L is None: L=ctypes.CDLL(str(run.R/'tools/denoise/dn.dll')); assert L.ox_init(W,H)==0 and L.sv_init(W,H)==0
-    return L
-def f4(a): o=np.zeros((H,W,4),np.float32); o[...,:3]=np.nan_to_num(a[...,:3],posinf=0,neginf=0); return o
-def f2(a): return np.ascontiguousarray(a[...,:2],np.float32)
-def png(p): return np.asarray(Image.open(p))[...,:3].astype(np.float32)/255
-def svgf(col,alb,emi,nrm,lz,mv,fw,first):
-    out=np.zeros((H,W,4),np.float32); t=ctypes.c_float(); A=[f4(col),f4(alb),f4(emi),f4(nrm),f2(lz),f2(mv),f2(fw)]
-    assert lib().sv_run(*map(P,A),P(out),int(first),ctypes.byref(t))==0; return out[...,:3],t.value
-def optix(col,alb,nrm,mv,view,first):
-    # normals in camera space, flow in pixels from the previous to the current frame
-    out=np.zeros((H,W,4),np.float32); t=ctypes.c_float(); A=[f4(np.maximum(col,0)),f4(np.clip(alb,0,1)),f4(nrm@view.T),f2(-mv[...,:2]*np.float32([W,H]))]
-    assert lib().ox_run(*map(P,A),P(out),int(first),ctypes.byref(t))==0; return out[...,:3],t.value
-def view(s):
-    c=re.search(r'camera \[(.*?)\] \[(.*?)\] \[(.*?)\]',(D/s/'guide1/x.txt').read_text()); p,t,u=[np.array([float(x) for x in c.group(i).split(',')]) for i in (1,2,3)]
-    z=(p-t)/np.linalg.norm(p-t); x=np.cross(u,z); x/=np.linalg.norm(x); return np.float32([x,np.cross(z,x),z])
+"""Interface to the denoisers in tools/denoise/dn.dll, and access to the stored guide layers."""
+
+import ctypes
+import bench, numpy as np, run
+from PIL import Image
+
+FOLDER = run.ROOT / "results/dn"
+WIDTH, HEIGHT = 1280, 720
+_library = None
+
+
+def library():
+    """Load and initialize the library at the first use."""
+    global _library
+    if _library is None:
+        _library = ctypes.CDLL(str(run.ROOT / "tools/denoise/dn.dll"))
+        assert _library.ox_init(WIDTH, HEIGHT) == 0 and _library.sv_init(WIDTH, HEIGHT) == 0
+    return _library
+
+
+def four_channels(image):
+    result = np.zeros((HEIGHT, WIDTH, 4), np.float32)
+    result[..., :3] = np.nan_to_num(image[..., :3], posinf=0, neginf=0)
+    return result
+
+
+def two_channels(image):
+    return np.ascontiguousarray(image[..., :2], np.float32)
+
+
+def load_png(path):
+    return np.asarray(Image.open(path))[..., :3].astype(np.float32) / 255
+
+
+def call(function, inputs, is_first):
+    """Run a denoiser and return the image and the GPU time in milliseconds."""
+    pointer = lambda array: array.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+    output = np.zeros((HEIGHT, WIDTH, 4), np.float32)
+    time = ctypes.c_float()
+    assert function(*map(pointer, inputs), pointer(output), int(is_first), ctypes.byref(time)) == 0
+    return output[..., :3], time.value
+
+
+def svgf(color, albedo, emission, normal, depth, motion, fwidth, is_first):
+    inputs = [four_channels(layer) for layer in (color, albedo, emission, normal)]
+    inputs += [two_channels(layer) for layer in (depth, motion, fwidth)]
+    return call(library().sv_run, inputs, is_first)
+
+
+def optix(color, albedo, normal, motion, view, is_first):
+    """OptiX expects normals in camera space and the flow in pixels from the previous frame."""
+    inputs = [
+        four_channels(np.maximum(color, 0)),
+        four_channels(np.clip(albedo, 0, 1)),
+        four_channels(normal @ view.T),
+        two_channels(-motion[..., :2] * np.float32([WIDTH, HEIGHT])),
+    ]
+    return call(library().ox_run, inputs, is_first)
+
+
+def view_matrix(scene):
+    """Rotation from world space to camera space."""
+    position, target, up, _ = bench.read_camera(FOLDER / scene / "guide1/x.txt")
+    z = (position - target) / np.linalg.norm(position - target)
+    x = np.cross(up, z)
+    x /= np.linalg.norm(x)
+    return np.float32([x, np.cross(z, x), z])

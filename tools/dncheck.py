@@ -1,7 +1,35 @@
-# Port of SVGF against Falcor's own pass on one continuous sequence
-import sys; sys.path.insert(0,'tools'); from dnlib import *
-d=D/'kitchen/svgfcheck'; F=[f'x_{q}{i:02d}' for q,n in (('a',6),('b',25),('c',25)) for i in range(n)]
-for k,f in enumerate(F):
-    g=lambda c:load(d/f'{f}.{c}.0.exr'); import OpenEXR; n=lambda c:OpenEXR.File(str(d/f'{f}.{c}.0.exr')).channels()['RGB'].pixels.astype(np.float32)
-    col=g('M.color'); o,t=svgf(col,png(d/f'{f}.M.albedo.0.png'),n('VB.emissive'),n('VB.guideNormalW'),np.load(d/f'{f}.linearZ.npy'),np.load(d/f'{f}.mvec.npy'),n('VR.pnFwidth'),k==0); r=g('S.Filtered image')
-    if k in (0,1,5,6,7,12,30,31,40,55): e=np.abs(o-r); print(f,'port vs falcor: MAE/mean %.5f'%(e.mean()/r.mean()),'pixels off >1%%: %.4f'%((e>.01*np.abs(r)+1e-3).any(-1).mean()),'| noisy vs falcor %.3f'%(np.abs(col-r).mean()/r.mean()),'%.2f ms'%t,'nan',np.isnan(o).sum(),np.isnan(r).sum(),flush=True)
+"""Compares the port of SVGF with Falcor's own pass on one continuous sequence."""
+
+import numpy as np
+from dn import load_signed
+from dnlib import FOLDER, load_png, svgf
+from img import load
+
+PRINTED = (0, 1, 5, 6, 7, 12, 30, 31, 40, 55)
+folder = FOLDER / "kitchen/svgfcheck"
+frames = [f"x_{name}{i:02d}" for name, count in (("a", 6), ("b", 25), ("c", 25)) for i in range(count)]
+
+for k, frame in enumerate(frames):
+    layer = lambda name: folder / f"{frame}.{name}"
+    noisy = load(layer("M.color.0.exr"))
+    port, milliseconds = svgf(
+        noisy,
+        load_png(layer("M.albedo.0.png")),
+        load_signed(layer("VB.emissive.0.exr")),
+        load_signed(layer("VB.guideNormalW.0.exr")),
+        np.load(layer("linearZ.npy")),
+        np.load(layer("mvec.npy")),
+        load_signed(layer("VR.pnFwidth.0.exr")),
+        k == 0,
+    )
+    if k not in PRINTED:
+        continue
+    falcor = load(layer("S.Filtered image.0.exr"))
+    error = np.abs(port - falcor)
+    different = (error > 0.01 * np.abs(falcor) + 1e-3).any(-1).mean()
+    noise = np.abs(noisy - falcor).mean() / falcor.mean()
+    print(
+        f"{frame} relative MAE {error.mean() / falcor.mean():.5f}, pixels off >1%: {different:.4f}", end=", "
+    )
+    print(f"noisy image {noise:.3f}, {milliseconds:.2f} ms,", end=" ")
+    print("NaN", np.isnan(port).sum(), np.isnan(falcor).sum(), flush=True)

@@ -1,26 +1,90 @@
-# PSMS-ReSTIR on the scenes of its authors: path-traced reference, convergence and equal-time comparison.
-# usage: psms.py ref|conv scenes(,) [w h frames max_s [methods]]
-import sys,json,os,re,pathlib,subprocess,time
-R=pathlib.Path(__file__).resolve().parent.parent; F=R/'methods/PSMS-ReSTIR'; X=F/'build/windows-ninja-msvc/bin/Release/Mogwai.exe'; OUT=R/'results/psms'
-SC=dict(slab_plane=('SlabAndPlane','SlabAndPlane/SlabAndPlane'),slabs=('DoubleRefractiveSlabs','DoubleRefractiveSlab/DoubleRefractiveSlab'),plane=('ReflectivePlane','ReflectivePlane/plane'),pool=('SwimmingPool','SwimmingPool/pool'))
-def props(s,me):
-    t=(F/'scripts'/(SC[s][0]+'.py')).read_text(); d=eval(t[t.index('gPathTracerParams = ')+20:t.index('PathTracer = createPass')].strip())
-    d.pop('hackDI',None); d['useRTXDI']=False       # direct light by next event estimation in both programs, so only the caustics differ
-    if me=='PT': d['usePSMSReSTIR']=False; d.pop('PSMSReSTIROptions')
-    if me=='PSMS_NR': d['PSMSReSTIROptions'].update(useTemporalResampling=False,useSpatialResampling=False)
-    return d
-def run(s,me,mode,w,h,frames,max_s,sub=''):
-    o=OUT/(s+sub); o.mkdir(parents=True,exist_ok=True); tag=('ref' if mode=='ref' else me)
-    J=dict(mode=mode,tag=tag,out=str(o).replace('\\','/'),scene=str(F/'scenes'/(SC[s][1]+'.pyscene')).replace('\\','/'),keepmat=1,w=w,h=h,frames=frames,max_s=max_s,half=frames//2,props=props(s,me),
-      edges=[[a,a] for a in 'vbuffer viewW mvec frameS frameT posU posV normU normV'.split()],**{'pass':'PathTracer'})
-    if mode=='conv': J['timing']=64
-    j=o/(tag+'_job.json'); j.write_text(json.dumps(J)); lf=o/(tag+'_run.log'); t=time.time()
-    with open(lf,'w') as f:
-        try: rc=subprocess.run([str(X),'--headless','--script',str(R/'tools/harness2.py')],cwd=X.parent,env={**os.environ,'RESTIR_JOB':str(j)},stdout=f,stderr=subprocess.STDOUT,timeout=max_s+240).returncode
-        except subprocess.TimeoutExpired: rc='timeout'
-    L=lf.read_text(errors='replace'); bad=[l for l in L.splitlines() if re.search(r'\(Error\)|\(Fatal\)|error',l,re.I)][:6]
-    tx=(o/(tag+'.txt')); print(s,me,mode,rc,round(time.time()-t,1),(tx.read_text()[-120:] if tx.exists() else 'NO LOG').replace('\n',' | '),*bad,sep='  ',flush=True)
-if __name__=='__main__':
-    mode,ss=sys.argv[1:3]; a=sys.argv[3:]; w,h,n,ms=[int(x) for x in (a[:4] if len(a)>=4 else (1280,720,4096,60))]; sub='' if w==1280 else f'_{w}'
-    for s in ss.split(','):
-        for me in (['PT'] if mode=='ref' else a[4].split(',') if len(a)>4 else ['PT','PSMS']): run(s,me,mode,w,h,n,ms,sub)
+"""PSMS-ReSTIR in the scenes of its authors: references, convergence and comparison at equal time.
+
+usage: psms.py ref|conv scenes(,) [width height frames max_seconds [methods(,)]]"""
+
+import json, os, re, subprocess, sys, time
+import run
+
+REPOSITORY = run.ROOT / "methods/PSMS-ReSTIR"
+OUT = run.ROOT / "results/psms"
+INPUTS = "vbuffer viewW mvec frameS frameT posU posV normU normV".split()
+
+# name: (script of the authors, scene file)
+SCENES = dict(
+    slab_plane=("SlabAndPlane", "SlabAndPlane/SlabAndPlane"),
+    slabs=("DoubleRefractiveSlabs", "DoubleRefractiveSlab/DoubleRefractiveSlab"),
+    plane=("ReflectivePlane", "ReflectivePlane/plane"),
+    pool=("SwimmingPool", "SwimmingPool/pool"),
+)
+
+
+def pass_options(scene, method):
+    """Options in the script of the authors, adapted to the method."""
+    script = (REPOSITORY / "scripts" / f"{SCENES[scene][0]}.py").read_text()
+    begin = script.index("gPathTracerParams = ") + 20
+    options = eval(script[begin : script.index("PathTracer = createPass")].strip())
+    options.pop("hackDI", None)
+    options["useRTXDI"] = False  # same direct light in both programs, so only the caustics differ
+    if method == "PT":
+        options["usePSMSReSTIR"] = False
+        options.pop("PSMSReSTIROptions")
+    if method == "PSMS_NR":  # no reuse
+        options["PSMSReSTIROptions"].update(useTemporalResampling=False, useSpatialResampling=False)
+    return options
+
+
+def render(scene, method, mode, width, height, frames, max_seconds):
+    folder = OUT / (scene if width == 1280 else f"{scene}_{width}")
+    folder.mkdir(parents=True, exist_ok=True)
+    tag = "ref" if mode == "ref" else method
+    job = {
+        "mode": mode,
+        "tag": tag,
+        "out": folder.as_posix(),
+        "scene": (REPOSITORY / "scenes" / f"{SCENES[scene][1]}.pyscene").as_posix(),
+        "keepmat": 1,
+        "w": width,
+        "h": height,
+        "frames": frames,
+        "max_s": max_seconds,
+        "half": frames // 2,
+        "timing": 64 if mode == "conv" else 0,
+        "pass": "PathTracer",
+        "props": pass_options(scene, method),
+        "edges": [[name, name] for name in INPUTS],
+    }
+    job_file = folder / f"{tag}_job.json"
+    job_file.write_text(json.dumps(job))
+
+    executable = run.program("PSMS-ReSTIR")
+    command = [str(executable), "--headless", "--script", str(run.ROOT / "tools/harness.py")]
+    environment = {**os.environ, "RESTIR_JOB": str(job_file)}
+    output = folder / f"{tag}_run.log"
+    settings = dict(
+        cwd=executable.parent, env=environment, stderr=subprocess.STDOUT, timeout=max_seconds + 240
+    )
+    start = time.time()
+    with open(output, "w") as file:
+        try:
+            code = subprocess.run(command, stdout=file, **settings).returncode
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+    seconds = round(time.time() - start, 1)
+    log = folder / f"{tag}.txt"
+    message = log.read_text()[-120:].replace("\n", " | ") if log.exists() else "NO LOG"
+    lines = output.read_text(errors="replace").splitlines()
+    errors = [line for line in lines if re.search(r"\(Fatal\)|error", line, re.I)][:6]
+    print(scene, method, mode, code, seconds, message, *errors, sep="  ", flush=True)
+
+
+def main():
+    mode, scenes, *rest = sys.argv[1:]
+    settings = [int(value) for value in rest[:4]] if len(rest) >= 4 else (1280, 720, 4096, 60)
+    methods = rest[4].split(",") if len(rest) > 4 else ["PT", "PSMS"]
+    for scene in scenes.split(","):
+        for method in ["PT"] if mode == "ref" else methods:
+            render(scene, method, mode, *settings)
+
+
+if __name__ == "__main__":
+    main()

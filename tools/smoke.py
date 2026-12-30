@@ -1,11 +1,35 @@
-# Compiles and runs methods at a tiny resolution to expose shader errors. usage: smoke.py scene methods(,) [w h frames]
-import sys, types, re, os, json; sys.path.insert(0,'tools'); import run
-r2=types.ModuleType('run2'); r2.__file__=run.__file__; exec(open(run.__file__).read().replace('tools/harness.py','tools/harness2.py'),r2.__dict__)
-import numpy as np; from img import load
-s,ms=sys.argv[1:3]; w,h,n=(list(map(int,sys.argv[3:6]))+[64,36,8][len(sys.argv)-3:])
-EX=json.loads(os.environ.get('EXTRA','{}')); SUF=os.environ.get('SUF',''); MS=float(os.environ.get('MAXS','45'))
-for me in ms.split(','):
-    d=run.R/'results/smoke'/s; rc,t,txt=r2.run(run.scene(s),me,'conv',me+SUF,d,timeout=170,frames=n,max_s=MS,extra=EX,w=w,h=h)
-    log=(d/(me+SUF+'.log')); T=((d/(me+SUF+'.txt')).read_text(errors='ignore') if (d/(me+SUF+'.txt')).exists() else '')+'\n'+(log.read_text(errors='ignore') if log.exists() else 'no log'); L=T.splitlines(); e=[x for i,l in enumerate(L) if re.search(r'error|fatal|Exception',l,re.I) for x in L[i:i+2]]
-    f=sorted(d.glob(me+SUF+'_c?????.B.output.0.exr')); x=load(f[-1]) if f else np.array([np.nan])
-    print(s,me,'rc',rc,'t',t,'mean',float(np.nan_to_num(x).mean()),'nonfinite',int((~np.isfinite(x)).sum()),flush=True); print('\n'.join(l[:260] for l in e[:14]),flush=True)
+"""Runs methods at a tiny resolution to expose shader errors. usage: smoke.py scene methods(,) [width height frames]
+
+Environment variables: EXTRA, options of the pass as JSON; SUF, suffix of the file names; MAXS, time limit."""
+
+import json, os, re, sys
+import numpy as np, run
+from img import load
+
+scene, methods = sys.argv[1:3]
+width, height, frames = map(int, sys.argv[3:6]) if len(sys.argv) > 5 else (64, 36, 8)
+options = json.loads(os.environ.get("EXTRA", "{}"))
+suffix = os.environ.get("SUF", "")
+max_seconds = float(os.environ.get("MAXS", "45"))
+folder = run.ROOT / "results/smoke" / scene
+
+
+def error_lines(log, limit=14):
+    """The lines with errors, each with the following line."""
+    lines = log.splitlines()
+    found = [i for i, line in enumerate(lines) if re.search(r"error|fatal|Exception", line, re.I)]
+    return [line[:260] for i in found for line in lines[i : i + 2]][:limit]
+
+
+for method in methods.split(","):
+    tag = method + suffix
+    settings = dict(timeout=170, frames=frames, max_s=max_seconds, extra=options, w=width, h=height)
+    code, seconds, log = run.run(run.scene(scene), method, "conv", tag, folder, **settings)
+    falcor_log = folder / f"{tag}.log"
+    log += falcor_log.read_text(errors="ignore") if falcor_log.exists() else "\nno log"
+    images = sorted(folder.glob(tag + "_c?????.B.output.0.exr"))
+    image = load(images[-1]) if images else np.array([np.nan])
+    nonfinite = int((~np.isfinite(image)).sum())
+    mean = float(np.nan_to_num(image).mean())
+    print(scene, method, "code", code, f"{seconds}s mean {mean} nonfinite {nonfinite}", flush=True)
+    print("\n".join(error_lines(log)), flush=True)

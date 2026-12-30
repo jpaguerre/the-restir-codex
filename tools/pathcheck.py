@@ -1,11 +1,35 @@
-# Renders the camera path of every scene (positions only) and reports how the visible depth changes; detects paths that leave the room
-import sys; sys.path.insert(0,'tools'); import run,bench,re,numpy as np; from img import load
-for s in sys.argv[1].split(','):
-    st,z=bench.step(s); d=run.R/'results/ref'/s; c=re.search(r'camera \[(.*?)\] \[(.*?)\] \[(.*?)\]',(d/'pos.txt').read_text()); P,T,U=[np.array([float(x) for x in c.group(i).split(',')]) for i in (1,2,3)]
-    F=(T-P)/np.linalg.norm(T-P); o=[]
-    for sg in (1,-1):
-        for k in (24,16,8,1):
-            q=P-sg*k*np.array(st); out=run.R/'results/path'/s; tag=f'p{sg}_{k}'
-            run.CAM.clear(); run.run(run.scene(s),'PT','pos',tag,out,cam=dict(position=q.tolist(),target=(q+T-P).tolist(),up=U.tolist()))
-            X=load(out/f'{tag}.G.posW.0.exr'); v=np.abs(X).sum(-1)>0; D=((X-q)@F)[v]; o.append(f'{100*(~v).mean():.0f}%/{np.median(D)/z:.2f}/{np.percentile(D,5)/z:.2f}')
-    print(f'{s:15s} +: '+'  '.join(o[:4])+'   -: '+'  '.join(o[4:]),flush=True)
+"""Detects camera paths that leave the room. usage: pathcheck.py scenes(,)
+
+Prints for every direction and distance: pixels without a surface / median depth / 5th percentile of the depth.
+"""
+
+import sys
+import bench, numpy as np, run
+from img import load
+
+DISTANCES = (24, 16, 8, 1)  # frames before the end of the path
+
+
+def visible_depth(scene, camera, target, up, tag):
+    """Depth of the visible surfaces and the share of pixels without a surface."""
+    folder = run.ROOT / "results/path" / scene
+    view = dict(position=camera.tolist(), target=target.tolist(), up=up.tolist())
+    run.run(run.scene(scene), "PT", "pos", tag, folder, cam=view)
+    points = load(folder / f"{tag}.G.posW.0.exr")
+    is_surface = np.abs(points).sum(-1) > 0
+    forward = (target - camera) / np.linalg.norm(target - camera)
+    return ((points - camera) @ forward)[is_surface], (~is_surface).mean()
+
+
+for scene in sys.argv[1].split(","):
+    translation, depth = bench.step(scene)
+    camera, target, up, _ = bench.read_camera(run.ROOT / "results/ref" / scene / "pos.txt")
+    for direction in (1, -1):
+        texts = []
+        for distance in DISTANCES:
+            offset = direction * distance * np.array(translation)
+            tag = f"p{direction}_{distance}"
+            depths, empty = visible_depth(scene, camera - offset, target - offset, up, tag)
+            near = np.percentile(depths, 5)
+            texts.append(f"{100 * empty:.0f}%/{np.median(depths) / depth:.2f}/{near / depth:.2f}")
+        print(f"{scene:15s} {direction:+d}: ", "  ".join(texts), flush=True)

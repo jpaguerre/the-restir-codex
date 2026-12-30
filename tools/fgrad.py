@@ -1,9 +1,30 @@
-# Sensitivity of ReSTIR FG to the photon radius (world units; caustic radius = a quarter of the global radius) -> results/fgrad
-import sys,time; sys.path.insert(0,'tools'); import run
-D=run.R/'results/fgrad'
-for s in sys.argv[1].split(','):
-    for r in (.001,.0025,.005,.01,.02,.04):
-        t=f'r{r}'; d=D/s
-        if (d/f'{t}_long.A.output.0.exr').exists(): continue
-        rc,T,x=run.run(run.scene(s),'FG','still',t,d,extra={'PhotonRadiusGlobal':r,'PhotonRadiusCaustic':r/4},warm=64,n=4,gap=64,timeout=200); print(time.strftime('%H:%M:%S'),s,t,rc,T,x[x.find('EXC'):][:300] if 'EXC' in x else '',flush=True)
-        rc,T,x=run.run(run.scene(s),'FG','ref',t+'_long',d,extra={'PhotonRadiusGlobal':r,'PhotonRadiusCaustic':r/4},frames=1500,timeout=200); (d/f'{t}_long.A.output.0.exr').exists() or print('no long',x[-300:],flush=True)
+"""Sensitivity of ReSTIR FG to the photon radius -> results/fgrad. usage: fgrad.py scenes(,)"""
+
+import sys, time
+import run
+
+FOLDER = run.ROOT / "results/fgrad"
+RADII = (0.001, 0.0025, 0.005, 0.01, 0.02, 0.04)  # global photons, world units
+
+
+def render(scene, radius):
+    """Four single frames and a long average. The radius of caustic photons is a quarter."""
+    tag = f"r{radius}"
+    folder = FOLDER / scene
+    average = folder / f"{tag}_long.A.output.0.exr"
+    if average.exists():
+        return
+    options = {"PhotonRadiusGlobal": radius, "PhotonRadiusCaustic": radius / 4}
+    settings = dict(extra=options, timeout=200)
+    path = run.scene(scene)
+    code, seconds, log = run.run(path, "FG", "still", tag, folder, warm=64, n=4, gap=64, **settings)
+    print(time.strftime("%H:%M:%S"), scene, tag, code, seconds, run.exception(log), flush=True)
+    code, seconds, log = run.run(path, "FG", "ref", tag + "_long", folder, frames=1500, **settings)
+    if not average.exists():
+        print("no average", log[-300:], flush=True)
+
+
+if __name__ == "__main__":
+    for scene in sys.argv[1].split(","):
+        for radius in RADII:
+            render(scene, radius)

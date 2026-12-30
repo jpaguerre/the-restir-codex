@@ -1,23 +1,70 @@
-# Perceptual and signal measures of single frames (static and after motion) -> results/main/quality.json (resumable). usage: quality.py [scenes]
-import sys,json,warnings; warnings.filterwarnings('ignore'); sys.path.insert(0,'tools'); import numpy as np,run,metrics
+"""Perceptual and signal measures of the single frames -> results/main/quality.json. usage: quality.py [scenes(,)]
+
+Pairs of scene and method that are already contained in the file are skipped."""
+
+import json, sys, warnings
+import metrics, numpy as np, run
 from concurrent.futures import ProcessPoolExecutor
-D=run.R/'results/main'
+from img import LUMINANCE, flip, psnr, srgb
 from scipy.ndimage import gaussian_filter
-def ssim(a,b):
-    # Wang et al. 2004: Gaussian window with standard deviation 1.5, data range 1
-    g=lambda v:gaussian_filter(v,1.5,truncate=3.5); ma,mb=g(a),g(b); va,vb,c=g(a*a)-ma*ma,g(b*b)-mb*mb,g(a*b)-ma*mb; return float((((2*ma*mb+1e-4)*(2*c+9e-4))/((ma*ma+mb*mb+1e-4)*(va+vb+9e-4))).mean())
-def one(a):
-    import flip_evaluator as F
-    s,me=a; r=metrics.ref(s,me); o={}; g=lambda v:np.clip(np.where(v<=.0031308,12.92*v,1.055*np.maximum(v,1e-9)**(1/2.4)-.055),0,1); b=g(r)
-    for k,t in (('s','s0[0-3]'),('m','m0[0-3]')):
-        Q=[]
-        for p in sorted(D.joinpath(s).glob(f'{me}_{t}.A.output.0.exr'))[:2]:
-            x=np.maximum(metrics.frame(str(p),me),0); q=g(x); Q.append((-10*np.log10(((q-b)**2).mean()+1e-12),np.median(np.abs(x-r)/(r+.01)),np.abs(x-r).sum()/r.sum(),ssim((q@[.2126,.7152,.0722]).astype(np.float64),(b@[.2126,.7152,.0722]).astype(np.float64)),F.evaluate(r.astype(np.float32),x.astype(np.float32),'HDR',inputsRGB=False,applyMagma=False,computeMeanError=True)[1]))
-        if Q: o[k]=dict(zip(('psnr','medape','mae','ssim','flip'),map(float,np.mean(Q,0))))
-    return a,o
-if __name__=='__main__':
-    f=D/'quality.json'; J=json.loads(f.read_text()) if f.exists() else {}; S=sys.argv[1].split(',') if len(sys.argv)>1 else [d.name for d in D.iterdir() if d.is_dir()]
-    T=[(s,p.name.split('_s00')[0]) for s in S for p in sorted((D/s).glob('*_s00.A.output.0.exr'))]; T=[t for t in T if 'm' not in J.get(t[0],{}).get(t[1],{}) and (D/t[0]/f'{t[1]}_m03.A.output.0.exr').exists()]
-    with ProcessPoolExecutor(4) as e:
-        for (s,m),o in e.map(one,T): J.setdefault(s,{})[m]=o
-    f.write_text(json.dumps(J,indent=1)); print(len(T),'new')
+
+warnings.filterwarnings("ignore")
+FOLDER = run.ROOT / "results/main"
+
+
+def ssim(image, reference):
+    """Structural similarity of the gamma-corrected luminance (Wang et al. 2004, data range 1)."""
+    a, b = ((srgb(x) @ LUMINANCE).astype(np.float64) for x in (image, reference))
+    blur = lambda x: gaussian_filter(x, 1.5, truncate=3.5)
+    mean_a, mean_b = blur(a), blur(b)
+    variance_a = blur(a * a) - mean_a * mean_a
+    variance_b = blur(b * b) - mean_b * mean_b
+    covariance = blur(a * b) - mean_a * mean_b
+    similarity = (2 * mean_a * mean_b + 1e-4) * (2 * covariance + 9e-4)
+    normalization = (mean_a * mean_a + mean_b * mean_b + 1e-4) * (variance_a + variance_b + 9e-4)
+    return float((similarity / normalization).mean())
+
+
+def measure_frame(image, reference):
+    error = np.abs(image - reference)
+    return dict(
+        psnr=psnr(image, reference),
+        medape=float(np.median(error / (reference + 0.01))),
+        mae=float(error.sum() / reference.sum()),
+        ssim=ssim(image, reference),
+        flip=flip(image, reference),
+    )
+
+
+def measure(task):
+    """Mean over two static frames (s) and over two frames after a camera motion (m)."""
+    scene, method = task
+    reference = metrics.ref(scene, method)
+    result = {}
+    for key in "sm":
+        paths = sorted((FOLDER / scene).glob(f"{method}_{key}0[0-3].A.output.0.exr"))[:2]
+        frames = [measure_frame(np.maximum(metrics.frame(p, method), 0), reference) for p in paths]
+        if frames:
+            result[key] = {name: float(np.mean([f[name] for f in frames])) for name in frames[0]}
+    return task, result
+
+
+def main():
+    file = FOLDER / "quality.json"
+    results = json.loads(file.read_text()) if file.exists() else {}
+    scenes = sys.argv[1].split(",") if len(sys.argv) > 1 else [f.name for f in FOLDER.iterdir() if f.is_dir()]
+    tasks = []
+    for scene in scenes:
+        for path in sorted((FOLDER / scene).glob("*_m03.A.output.0.exr")):
+            method = path.name.split("_m03")[0]
+            if "m" not in results.get(scene, {}).get(method, {}):
+                tasks.append((scene, method))
+    with ProcessPoolExecutor(4) as pool:
+        for (scene, method), result in pool.map(measure, tasks):
+            results.setdefault(scene, {})[method] = result
+    file.write_text(json.dumps(results, indent=1))
+    print(len(tasks), "new")
+
+
+if __name__ == "__main__":
+    main()

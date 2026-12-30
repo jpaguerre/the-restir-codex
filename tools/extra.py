@@ -1,22 +1,65 @@
-# Additional studies for the figures. usage: extra.py stages|cap|neighbors|seq|equal scenes(,) [methods(,)]      results/extra/<study>/<scene>/<tag>_*
-import sys,json,types; sys.path.insert(0,'tools'); import numpy as np, run, bench, metrics
-from img import load,relmse
-r2=types.ModuleType('run2'); r2.__file__=run.__file__; exec(open(run.__file__).read().replace('tools/harness.py','tools/harness2.py'),r2.__dict__)
-what,scenes=sys.argv[1:3]; ms=sys.argv[3].split(',') if len(sys.argv)>3 else None; OUT=run.R/'results/extra'/what
-def go(s,me,mode,tag,extra=None,**kw):
-    d=OUT/s; pat=[f for f in d.glob(tag+'_*.A.output.0.exr')]+[f for f in d.glob(tag+'.A.output.0.exr')]
-    if pat and mode!='x': return
-    rc,t,txt=r2.run(r2.scene(s),me,mode,tag,d,extra=extra,timeout=500,**kw); ok=len(list(d.glob(tag+'*.A.output.0.exr'))); print(s,what,tag,rc,t,'images',ok,'' if ok else txt[-200:].replace('\n',' '),flush=True)
-for s in scenes.split(','):
-    if what=='stages':
-        for tag,t,sp in (('init',0,0),('temporal',1,0),('spatial',0,1),('both',1,1)): go(s,'GATHER','still',tag,dict(enableTemporalResampling=bool(t),enableSpatialResampling=bool(sp)),warm=64,n=8,timing=64)
-    if what=='cap':
-        for h in (1,2,5,10,20,50,100,250): go(s,'RTXDIU','still',f'h{h:03d}',{'options':{'biasCorrection':'RayTraced','maxHistoryLength':h}},warm=max(64,2*h),n=8,timing=0)
-    if what=='neighbors':
-        for n in (1,2,3,5,8):
-            for r in (10.,30.,60.): go(s,'EXT0','still',f'n{n}_r{int(r):02d}',dict(neighborCount=n,gatherRadius=r),warm=64,n=8,timing=64)
-    if what=='seq':
-        for me in ms: go(s,me,'seq',me,at=[1,2,3,4,6,8,12,16,24,32,48,64])
-    if what=='equal':
-        J=json.loads((run.R/'results/main/metrics.json').read_text())
-        for T in (10,40): n=max(1,round(T/J[s]['PT']['ms'])); go(s,'PT','ref',f'pt{T:02d}ms_{n}',frames=n)
+"""Additional studies -> results/extra/<study>/<scene>. usage: extra.py study scenes(,) [methods(,)]
+
+Studies: stages, cap (history limit), neighbors, seq (empty history), equal (path tracing at equal time)."""
+
+import json, sys
+import run
+
+METHODS = sys.argv[3].split(",") if len(sys.argv) > 3 else []
+STUDY = sys.argv[1]
+FRAMES = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64]
+
+
+def render(scene, method, mode, tag, extra=None, **settings):
+    folder = run.ROOT / "results/extra" / STUDY / scene
+    count = lambda: len(
+        list(folder.glob(tag + "_*.A.output.0.exr")) + list(folder.glob(tag + ".A.output.0.exr"))
+    )
+    if count():
+        return
+    settings.update(extra=extra, timeout=500)
+    code, seconds, log = run.run(run.scene(scene), method, mode, tag, folder, **settings)
+    message = "" if count() else log[-200:].replace("\n", " ")
+    print(scene, STUDY, tag, code, seconds, "images", count(), message, flush=True)
+
+
+def stages(scene):
+    for tag, temporal, spatial in (
+        ("init", False, False),
+        ("temporal", True, False),
+        ("spatial", False, True),
+        ("both", True, True),
+    ):
+        options = dict(enableTemporalResampling=temporal, enableSpatialResampling=spatial)
+        render(scene, "GATHER", "still", tag, options, warm=64, n=8, timing=64)
+
+
+def cap(scene):
+    for limit in (1, 2, 5, 10, 20, 50, 100, 250):
+        options = {"options": {"biasCorrection": "RayTraced", "maxHistoryLength": limit}}
+        render(scene, "RTXDIU", "still", f"h{limit:03d}", options, warm=max(64, 2 * limit), n=8)
+
+
+def neighbors(scene):
+    for count in (1, 2, 3, 5, 8):
+        for radius in (10, 30, 60):
+            options = dict(neighborCount=count, gatherRadius=float(radius))
+            render(scene, "EXT0", "still", f"n{count}_r{radius}", options, warm=64, n=8, timing=64)
+
+
+def seq(scene):
+    for method in METHODS:
+        render(scene, method, "history", method, at=FRAMES)
+
+
+def equal(scene):
+    results = json.loads((run.ROOT / "results/main/metrics.json").read_text())
+    for budget in (10, 40):  # milliseconds
+        samples = max(1, round(budget / results[scene]["PT"]["ms"]))
+        render(scene, "PT", "ref", f"pt{budget:02d}ms_{samples}", frames=samples)
+
+
+if __name__ == "__main__":
+    study = dict(stages=stages, cap=cap, neighbors=neighbors, seq=seq, equal=equal)[STUDY]
+    for scene in sys.argv[2].split(","):
+        study(scene)

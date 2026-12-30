@@ -121,10 +121,10 @@ struct ReconnectionData
     float secondaryPathJacobian;    // For the reconnection shift, this is needed to re-parametrize from second hit PSS to solid angle.
     float3 irradiance;      // This gets used for different things depending on which case occurs.
 #if USE_MUTATIONS
-    HitInfo thirdHit;            // Third vertex, which stays fixed when the second vertex is mutated.
+    HitInfo thirdHit;       // Stays fixed when the second vertex is mutated.
     uint thirdBSDFComponentType;
     float3 thirdWo;
-    float3 thirdWeight;          // Scattering weight of the third vertex (with the MIS weight if the path length is 4); excluded from the irradiance.
+    float3 thirdWeight;     // Scattering weight, not part of the irradiance.
 #endif
     float3 earlyThroughput; // Throughput past the first/second vertex to reconstruct the total irradiance.
 

@@ -1,16 +1,44 @@
-# Camera motion only: 64 static frames, then four translations that end at the reference view. usage: motion.py out scenes(,) methods(,)
-import sys; sys.path.insert(0,'tools'); import run,bench
-out,scenes,methods=sys.argv[1:4]
-for s in scenes.split(','):
-    st,_=bench.step(s); d=run.R/'results'/out/s; kw=dict(warm=64,step=st,move=bench.MOVE.get(s,24),dirs=bench.DIRS.get(s,[1,-1]),timeout=300)
-    for me in methods.split(','):
-        f=lambda i: d/f'{me}_m{i:02d}.A.output.0.exr'; T=0
-        if not all(f(i).exists() for i in range(4)): _,T,x=run.run(run.scene(s),me,'moves',me+'_mv',d,reps=4,**kw)
-        rn=lambda: [p.replace(d/p.name.replace(me+'_mv_m',me+'_m')) for p in d.glob(me+'_mv_m??.*.exr')]
-        rn()
-        for i in range(4):          # programs that crash during the sequence: one process per translation
-            for k in range(3):
-                if f(i).exists(): break
-                _,t,x=run.run(run.scene(s),me,'moves',me+'_mv',d,reps=1,first=i,**kw); T+=t; rn()
-        for p in d.glob(me+'_m??.B.output.0.exr'): p.unlink()
-        print(s,me,round(T,1),'images',sum(f(i).exists() for i in range(4)),'' if f(3).exists() else x[-200:],flush=True)
+"""Renders missing camera motions of the main experiment. usage: motion.py folder scenes(,) methods(,)
+
+Every process renders 64 static frames, and then translations that end at the reference view."""
+
+import sys
+import bench, run
+
+
+def motions(scene, method, folder, translation):
+    settings = dict(warm=64, step=translation, move=bench.path_frames(scene), dirs=bench.directions(scene))
+    image = lambda i: folder / f"{method}_m{i:02d}.A.output.0.exr"
+    total = 0
+    log = ""
+
+    def render(**repetitions):
+        nonlocal total, log
+        tag = method + "_mv"
+        _, seconds, log = run.run(run.scene(scene), method, "moves", tag, folder, **repetitions, **settings)
+        total += seconds
+        for path in folder.glob(tag + "_m??.*.exr"):
+            path.replace(folder / path.name.replace(tag + "_m", method + "_m"))
+
+    if not all(image(i).exists() for i in range(4)):
+        render(reps=4)
+    for i in range(4):  # programs that crash during the sequence: one process per translation
+        for attempt in range(3):
+            if not image(i).exists():
+                render(reps=1, first=i)
+    for unused in folder.glob(method + "_m??.B.output.0.exr"):
+        unused.unlink()
+    count = sum(image(i).exists() for i in range(4))
+    print(scene, method, round(total, 1), "images", count, "" if count == 4 else log[-200:], flush=True)
+
+
+def main():
+    name, scenes, methods = sys.argv[1:4]
+    for scene in scenes.split(","):
+        translation, _ = bench.step(scene)
+        for method in methods.split(","):
+            motions(scene, method, run.ROOT / "results" / name / scene, translation)
+
+
+if __name__ == "__main__":
+    main()

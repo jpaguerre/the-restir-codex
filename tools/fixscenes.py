@@ -1,20 +1,63 @@
-# Scene repairs applied after the first run of the benchmark; originals are kept in scenes/ply_original and scenes/pbrt_original.
-# 1) zero-area triangles are removed: their undefined normals overwrite those of large triangles that share vertices, which renders walls black
-# 2) distant lights are removed: most path-reuse programs sample only emissive triangles and environment maps
-import re,shutil,pathlib,numpy as np
-B=pathlib.Path('scenes/bitterli')
-for f in ('staircase2/models/Mesh000','staircase2/models/Mesh009','classroom/models/Mesh042'):
-    p=B/(f+'.ply')
-    if not p.exists(): continue
-    b=p.read_bytes(); e=b.index(b'end_header\n')+11; h=b[:e].decode('latin1'); nv=int(re.search(r'vertex (\d+)',h)[1]); nf=int(re.search(r'face (\d+)',h)[1]); n=len(re.findall(r'property float (\w+)',h))
-    v=b[e:e+nv*4*n]; P=np.frombuffer(v,'<f4').reshape(nv,n)[:,:3].astype(float); F=np.frombuffer(b[e+len(v):],np.dtype([('n','u1'),('i','<i4',3)]),nf); I=F['i']
-    a=np.linalg.norm(np.cross(P[I[:,1]]-P[I[:,0]],P[I[:,2]]-P[I[:,0]]),axis=1)/2; k=a>1e-12
-    if k.all(): print(f,'already clean'); continue
-    bk=pathlib.Path('scenes/ply_original')/p.parent.parent.name/p.name; bk.parent.mkdir(parents=True,exist_ok=True); bk.exists() or shutil.copy2(p,bk)
-    p.write_bytes(re.sub(r'element face \d+',f'element face {k.sum()}',h).encode('latin1')+v+F[k].tobytes()); print(f,'removed',(~k).sum(),'of',nf,'first byte 0x0A' if v[0]==10 else '')
-for s in ('lamp','classroom','dining-room'):
-    p=B/s/'scene-v4.pbrt'
-    if not p.exists(): continue
-    t=p.read_text(); u,c=re.subn(r'LightSource "distant"\n(?:\s+"[^\n]*\n)+','',t)
-    if not c: print(s,'already done'); continue
-    bk=pathlib.Path('scenes/pbrt_original')/s/p.name; bk.parent.mkdir(parents=True,exist_ok=True); bk.exists() or shutil.copy2(p,bk); p.write_text(u,newline='\n'); print(s,'removed',c,'distant light;',len(t)-len(u),'characters')
+"""Repairs three meshes and three scene files; the originals are kept in ply_original and pbrt_original."""
+
+import pathlib, re, shutil
+import numpy as np
+
+SCENES = pathlib.Path(__file__).resolve().parents[1] / "scenes"
+HEADER_END = b"end_header\n"
+MESHES = ("staircase2/models/Mesh000.ply", "staircase2/models/Mesh009.ply", "classroom/models/Mesh042.ply")
+DISTANT_LIGHTS = ("lamp", "classroom", "dining-room")
+
+
+def back_up(path, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    if not (folder / path.name).exists():
+        shutil.copy2(path, folder / path.name)
+
+
+def remove_empty_triangles(path):
+    """Their undefined normals overwrite those of large triangles that share vertices, which turn black."""
+    data = path.read_bytes()
+    begin = data.index(HEADER_END) + len(HEADER_END)
+    header = data[:begin].decode("latin1")
+    vertex_count = int(re.search(r"vertex (\d+)", header)[1])
+    face_count = int(re.search(r"face (\d+)", header)[1])
+    properties = len(re.findall(r"property float (\w+)", header))
+
+    vertices = data[begin : begin + vertex_count * 4 * properties]
+    positions = np.frombuffer(vertices, "<f4").reshape(vertex_count, properties)[:, :3].astype(float)
+    face_type = np.dtype([("count", "u1"), ("indices", "<i4", 3)])
+    faces = np.frombuffer(data[begin + len(vertices) :], face_type, face_count)
+    a, b, c = (positions[faces["indices"][:, i]] for i in range(3))
+    keep = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2 > 1e-12
+
+    name = path.relative_to(SCENES / "bitterli").as_posix()
+    if keep.all():
+        print(name, "already clean")
+        return
+    back_up(path, SCENES / "ply_original" / path.parent.parent.name)
+    header = re.sub(r"element face \d+", f"element face {keep.sum()}", header)
+    path.write_bytes(header.encode("latin1") + vertices + faces[keep].tobytes())
+    print(name, "removed", (~keep).sum(), "of", face_count)
+
+
+def remove_distant_light(path):
+    """Most programs that reuse paths sample only emissive triangles and environment maps."""
+    name = path.parent.name
+    old = path.read_text()
+    new, count = re.subn(r'LightSource "distant"\n(?:\s+"[^\n]*\n)+', "", old)
+    if not count:
+        print(name, "already done")
+        return
+    back_up(path, SCENES / "pbrt_original" / name)
+    path.write_text(new, newline="\n")
+    print(name, "removed", count, "distant light")
+
+
+if __name__ == "__main__":
+    meshes = [SCENES / "bitterli" / mesh for mesh in MESHES]
+    files = [SCENES / "bitterli" / scene / "scene-v4.pbrt" for scene in DISTANT_LIGHTS]
+    for path in filter(pathlib.Path.exists, meshes):
+        remove_empty_triangles(path)
+    for path in filter(pathlib.Path.exists, files):
+        remove_distant_light(path)

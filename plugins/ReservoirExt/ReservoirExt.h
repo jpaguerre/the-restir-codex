@@ -186,11 +186,11 @@ private:
         float spatialGatherRadius = 30.0f;                                      ///< Radius for spatial reuse.
         uint32_t neighborCount = 1;                                             ///< Number of neighbors to consider for spatial resampling (for a given iteration).
         bool stochasticPairwise = false;                                        ///< Use stochastic pairwise MIS for spatial reuse.
-        uint32_t stochasticCandidates = 3;
-        uint32_t stochasticCanonical = 1;
+        uint32_t stochasticCandidates = 3;                                      ///< Neighbors selected with stochastic pairwise MIS.
+        uint32_t stochasticCanonical = 1;                                       ///< Neighbors that evaluate the canonical sample.
         bool pathGuiding = false;                                               ///< Guide the candidates with the resampled paths.
-        uint32_t neighborSelection = 0;
-        uint32_t poolSize = 32;
+        uint32_t neighborSelection = 0;                                         ///< Selection of the neighbors; see README.md.
+        uint32_t poolSize = 32;                                                 ///< Candidates of the compatibility-guided selection.
         uint32_t mutations = 0;                                                 ///< Markov chain mutations per pixel after temporal reuse.
         bool useConfidenceWeightsSpatially = true;                              ///< Toggle for using confidence weights during spatial resampling.
     };
@@ -240,18 +240,29 @@ private:
     std::unique_ptr<TracePass>      mpMultiScatterTemporalResamplingPass;       ///< Multi-scatter temporal resampling pass.
     std::unique_ptr<TracePass>      mpScatterBackupTemporalResamplingPass;      ///< Scatter + backup temporal resampling.
     std::unique_ptr<TracePass>      mpSpatialResamplingPass;                    ///< Spatial resampling pass.
-    std::unique_ptr<TracePass>      mpCreateReuseCellsPass;
-    std::unique_ptr<TracePass>      mpStochasticSpatialResamplingPass;
-    std::unique_ptr<TracePass>      mpMutateReservoirsPass;
-    std::unique_ptr<TracePass>      mpGuidedSpatialResamplingPass;
-    ref<ComputePass>                mpSortBlockPass;
-    std::unique_ptr<TracePass>      mpSplatGuidingPass;
-    ref<ComputePass>                mpFitGuidingPass;
-    ref<Buffer>                     mpGuideKeys, mpGuideKeysRead, mpGuideStats, mpGuideHistory, mpGuideModels;
-    ref<Buffer>                     mpPositions, mpNormals, mpPrevNormals, mpAlbedos, mpSortedPixels, mpClusters, mpCvCurr, mpCvPrev;
-    float                           mVarF = 30.f;                           ///< Expected variance of the control variate, relative to that of the difference.
-    ref<Buffer>                     mpCellPixels;
-    ref<Buffer>                     mpCellSums;
+    std::unique_ptr<TracePass>      mpCreateReuseCellsPass;                     ///< Lists the pixels of each cell, or stores the G-buffer.
+    std::unique_ptr<TracePass>      mpStochasticSpatialResamplingPass;          ///< Spatial reuse with stochastic pairwise MIS.
+    std::unique_ptr<TracePass>      mpMutateReservoirsPass;                     ///< Markov chain mutations.
+    std::unique_ptr<TracePass>      mpGuidedSpatialResamplingPass;              ///< Spatial reuse with the other neighbor selections.
+    ref<ComputePass>                mpSortBlockPass;                            ///< Sorts the pixels of each block for the histograms.
+    std::unique_ptr<TracePass>      mpSplatGuidingPass;                         ///< Adds the resampled paths to the guiding cells.
+    ref<ComputePass>                mpFitGuidingPass;                           ///< Fits the guiding models.
+    ref<Buffer>                     mpGuideKeys;                                ///< Hash grid that the current frame fills.
+    ref<Buffer>                     mpGuideKeysRead;                            ///< Copy of the hash grid of the previous frame.
+    ref<Buffer>                     mpGuideStats;                               ///< Statistics of the current frame, in fixed point.
+    ref<Buffer>                     mpGuideHistory;                             ///< Decayed statistics of all frames.
+    ref<Buffer>                     mpGuideModels;                              ///< Mixture of vMF lobes of each cell.
+    ref<Buffer>                     mpPositions;                                ///< Primary hit positions.
+    ref<Buffer>                     mpNormals;                                  ///< Normals and distances to the camera.
+    ref<Buffer>                     mpPrevNormals;                              ///< Normals and distances of the previous frame.
+    ref<Buffer>                     mpAlbedos;                                  ///< Albedos of the primary hits.
+    ref<Buffer>                     mpSortedPixels;                             ///< Pixels of each block, sorted for the histograms.
+    ref<Buffer>                     mpClusters;                                 ///< First index and size of the cluster of each pixel.
+    ref<Buffer>                     mpCvCurr;                                   ///< Control variates of the current frame.
+    ref<Buffer>                     mpCvPrev;                                   ///< Control variates of the previous frame or pass.
+    float                           mControlVariateVariance = 30.f;             ///< Expected variance, relative to that of the difference.
+    ref<Buffer>                     mpCellPixels;                               ///< Pixels of each reuse cell.
+    ref<Buffer>                     mpCellSums;                                 ///< Cumulative sums of each reuse cell.
     ref<ComputePass>                mpResolveReSTIRPass;                        ///< Resolve ReSTIR pass.
 
     // Visualization passes

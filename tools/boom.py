@@ -1,15 +1,54 @@
-import sys; sys.path.insert(0,'tools'); import run,bench,numpy as np
-from img import load
+"""Searches for diverging pixels after a camera motion in the bistro. usage: boom.py options|motion|warm|long"""
+
+import sys
+import bench, numpy as np, run
 from concurrent.futures import ThreadPoolExecutor
-s='bistro'; st,_=bench.step(s); d=run.R/'results/boom'
-def one(a):
-    tag,me,mv,x,w=a; _,t,txt=run.run(run.scene(s),me,'moves',tag,d,reps=1,warm=w,step=st,move=mv,dirs=[1],timeout=250,extra=x)
-    fs=sorted(d.glob(tag+'_m00.A.output.0.exr'))
-    if not fs: return f'{tag} no image {txt[-100:]}'
-    y=load(fs[0]).max(-1); f=np.isfinite(y); return f'{tag:22s} max {y[f].max():10.1f}  >100: {int((y>100).sum()):7d}  nonfinite {int((~f).sum()):7d} mean {np.clip(y[f],0,100).mean():.4f}'
-T={'a':[(f'cgns_mv{m}','CGNS',m,{},32) for m in(1,4,8,16)]+[('gather_mv16','GATHER',16,{},32),('spmis_mv4','SPMIS',4,{},32)],
- 'c':[(f'cgns_w{w}','CGNS',16,{},w) for w in(500,1000,2000)]+[('spmis_w2000','SPMIS',16,{},2000),('gather_w2000','GATHER',16,{},2000),('hist_w2000','HIST',16,{},2000)],
- 'd':[('cgns_fix','CGNS',16,{},2000),('spmis_fix','SPMIS',16,{},2000),('cv_fix','CV',16,{},2000),('cgns_fix4','CGNS',16,{},4000),('spmis_fix4','SPMIS',16,{},4000),('cv_fix4','CV',16,{},4000)],
- 'b':[('cgns_notemp','CGNS',16,{'enableTemporalResampling':False},32),('hist16','HIST',16,{},32),('cgns_r10','CGNS',16,{'gatherRadius':10.},32),('cgns_n4','CGNS',16,{'neighborCount':4},32),('cgns_robust','CGNS',16,{'gatherOption':'Robust'},32),('ext0_16','EXT0',16,{},32)]}
-with ThreadPoolExecutor(3) as e:
-    for l in e.map(one,T[sys.argv[1]]): print(l,flush=True)
+from img import load
+
+SCENE = "bistro"
+folder = run.ROOT / "results/boom"
+translation, _ = bench.step(SCENE)
+
+# tag: (method, frames of the motion, options, static frames before the motion)
+TESTS = {
+    "motion": {
+        **{f"cgns_mv{frames}": ("CGNS", frames, {}, 32) for frames in (1, 4, 8, 16)},
+        "gather_mv16": ("GATHER", 16, {}, 32),
+        "spmis_mv4": ("SPMIS", 4, {}, 32),
+    },
+    "options": {
+        "cgns_notemp": ("CGNS", 16, {"enableTemporalResampling": False}, 32),
+        "cgns_r10": ("CGNS", 16, {"gatherRadius": 10.0}, 32),
+        "cgns_n4": ("CGNS", 16, {"neighborCount": 4}, 32),
+        "cgns_robust": ("CGNS", 16, {"gatherOption": "Robust"}, 32),
+        "hist16": ("HIST", 16, {}, 32),
+        "ext0_16": ("EXT0", 16, {}, 32),
+    },
+    "warm": {
+        **{f"cgns_w{warm}": ("CGNS", 16, {}, warm) for warm in (500, 1000, 2000)},
+        **{f"{method.lower()}_w2000": (method, 16, {}, 2000) for method in ("SPMIS", "GATHER", "HIST")},
+    },
+    "long": {
+        f"{method.lower()}_long{warm}": (method, 16, {}, warm)
+        for warm in (2000, 4000)
+        for method in ("CGNS", "SPMIS", "CV")
+    },
+}
+
+
+def test(item):
+    tag, (method, frames, options, warm) = item
+    settings = dict(reps=1, warm=warm, step=translation, move=frames, dirs=[1], timeout=250, extra=options)
+    log = run.run(run.scene(SCENE), method, "moves", tag, folder, **settings)[2]
+    path = folder / f"{tag}_m00.A.output.0.exr"
+    if not path.exists():
+        return f"{tag} no image {log[-100:]}"
+    image = load(path).max(-1)
+    values = image[np.isfinite(image)]
+    text = f"{tag:22s} max {values.max():10.1f}  >100: {(values > 100).sum():7d}"
+    return f"{text}  nonfinite {image.size - values.size:7d}  mean {np.clip(values, 0, 100).mean():.4f}"
+
+
+with ThreadPoolExecutor(3) as pool:
+    for line in pool.map(test, TESTS[sys.argv[1]].items()):
+        print(line, flush=True)

@@ -1,20 +1,104 @@
-# L1 screened Poisson reconstruction of gradient-domain ReSTIR (iteratively reweighted least squares) compared with L2 -> results/gdl1.json
-import sys,json,glob; sys.path.insert(0,'tools'); import numpy as np,run,metrics; from img import load,relmse; from scipy.fft import dctn,idctn; from concurrent.futures import ProcessPoolExecutor
-D=run.R/'results/main'; A=.2
-gx=lambda u:np.diff(u,axis=1,append=u[:,-1:]); gy=lambda u:np.diff(u,axis=0,append=u[-1:])
-def div(a,b): o=-a-b; o[:,1:]+=a[:,:-1]; o[1:]+=b[:-1]; return o       # adjoint of the gradients
-def l1(p,dx,dy,it=16,cg=24):
-    dx=dx.astype(np.float32).copy(); dy=dy.astype(np.float32).copy(); dx[:,-1]=0; dy[-1]=0; p=p.astype(np.float32); x=metrics.poisson(p,dx,dy).astype(np.float32); h,w=p.shape[:2]
-    K=((2-2*np.cos(np.pi*np.arange(h)/h))[:,None]+(2-2*np.cos(np.pi*np.arange(w)/w))[None]+A*A).astype(np.float32)[...,None]; pre=lambda r:idctn(dctn(r,axes=(0,1),norm='ortho')/K,axes=(0,1),norm='ortho')
-    for i in range(it):
-        eps=.05*.7**i+1e-4; n=lambda e:1/(np.sqrt((e*e).sum(-1,keepdims=True))+eps); wp,wx,wy=n(A*(x-p)),n(gx(x)-dx),n(gy(x)-dy); s=np.median(np.concatenate([wx.ravel()[::97],wy.ravel()[::97]])); wp,wx,wy=wp/s,wx/s,wy/s
-        op=lambda u:A*A*wp*u+div(wx*gx(u),wy*gy(u)); r=A*A*wp*p+div(wx*dx,wy*dy)-op(x); z=pre(r); q=z; rz=(r*z).sum()
-        for _ in range(cg): Ap=op(q); a=rz/((q*Ap).sum()+1e-20); x=x+a*q; r=r-a*Ap; z=pre(r); n2=(r*z).sum(); q=z+n2/(rz+1e-20)*q; rz=n2
-    return x
-def one(a):
-    s,k=a; r=metrics.ref(s,'GDPT'); L=lambda c:np.nan_to_num(load(str(D/s/f'GDPT_{k}.{c}.0.exr')),posinf=0,neginf=0); p,dx,dy=L('A.output'),L('M.DX'),L('M.DY'); x2=metrics.poisson(p,dx,dy); x1=l1(p,dx,dy); return s,k,relmse(p,r),relmse(x2,r),relmse(x1,r),float(x1.mean()/r.mean()),float(x2.mean()/r.mean())
-if __name__=='__main__':
-    f=run.R/'results/gdl1.json'; o=json.loads(f.read_text()) if f.exists() else {}
-    T=[(s,k) for s in sys.argv[1].split(',') for k in ('s00','m00') if f'{s}/{k}' not in o]
-    with ProcessPoolExecutor(3) as e:
-        for v in e.map(one,T): print(*v[:2],'primal %.3f L2 %.4f L1 %.4f  mean L1 %.3f L2 %.3f'%v[2:],flush=True); o[f'{v[0]}/{v[1]}']=[float(z) for z in v[2:]]; f.write_text(json.dumps(o))
+"""L1 and L2 reconstruction of gradient-domain ReSTIR -> results/gdl1.json. usage: gdl1.py scenes(,)
+
+The L1 norm is minimized by iteratively reweighted least squares with a conjugate gradient solver."""
+
+import json, sys
+import metrics, numpy as np, run
+from concurrent.futures import ProcessPoolExecutor
+from img import finite, load, relmse
+from scipy.fft import dctn, idctn
+
+FOLDER = run.ROOT / "results/main"
+ALPHA = 0.2  # weight of the primal image
+
+
+def gradient_x(image):
+    return np.diff(image, axis=1, append=image[:, -1:])
+
+
+def gradient_y(image):
+    return np.diff(image, axis=0, append=image[-1:])
+
+
+def adjoint(x, y):
+    """Adjoint of the gradients."""
+    result = -x - y
+    result[:, 1:] += x[:, :-1]
+    result[1:] += y[:-1]
+    return result
+
+
+def inner_product(a, b):
+    return (a * b).sum()
+
+
+def reconstruct_l1(primal, dx, dy, iterations=16, solver_steps=24):
+    primal, dx, dy = (layer.astype(np.float32) for layer in (primal, dx, dy))
+    dx[:, -1] = 0
+    dy[-1] = 0
+    result = metrics.poisson(primal, dx, dy).astype(np.float32)
+    eigenvalues = metrics.laplacian(*primal.shape[:2], ALPHA).astype(np.float32)[..., None]
+
+    def precondition(image):
+        return idctn(dctn(image, axes=(0, 1), norm="ortho") / eigenvalues, axes=(0, 1), norm="ortho")
+
+    for i in range(iterations):
+        epsilon = 0.05 * 0.7**i + 1e-4
+        weight = lambda error: 1 / (np.sqrt((error * error).sum(-1, keepdims=True)) + epsilon)
+        weight_primal = weight(ALPHA * (result - primal))
+        weight_x = weight(gradient_x(result) - dx)
+        weight_y = weight(gradient_y(result) - dy)
+        scale = np.median(np.concatenate([weight_x.ravel()[::97], weight_y.ravel()[::97]]))
+        weight_primal, weight_x, weight_y = weight_primal / scale, weight_x / scale, weight_y / scale
+
+        def system(image):
+            gradients = adjoint(weight_x * gradient_x(image), weight_y * gradient_y(image))
+            return ALPHA * ALPHA * weight_primal * image + gradients
+
+        right = ALPHA * ALPHA * weight_primal * primal + adjoint(weight_x * dx, weight_y * dy)
+        residual = right - system(result)
+        preconditioned = precondition(residual)
+        direction = preconditioned
+        norm = inner_product(residual, preconditioned)
+        for _ in range(solver_steps):
+            product = system(direction)
+            step = norm / (inner_product(direction, product) + 1e-20)
+            result = result + step * direction
+            residual = residual - step * product
+            preconditioned = precondition(residual)
+            new_norm = inner_product(residual, preconditioned)
+            direction = preconditioned + new_norm / (norm + 1e-20) * direction
+            norm = new_norm
+    return result
+
+
+def measure(task):
+    """relMSE of the primal image and of both reconstructions, and ratios of the mean values (L1, L2)."""
+    scene, frame = task
+    reference = metrics.ref(scene, "GDPT")
+    layers = [FOLDER / scene / f"GDPT_{frame}.{name}.0.exr" for name in ("A.output", "M.DX", "M.DY")]
+    primal, dx, dy = (finite(load(path)) for path in layers)
+    l2 = metrics.poisson(primal, dx, dy)
+    l1 = reconstruct_l1(primal, dx, dy)
+    errors = [relmse(image, reference) for image in (primal, l2, l1)]
+    return task, errors + [float(image.mean() / reference.mean()) for image in (l1, l2)]
+
+
+def main():
+    file = run.ROOT / "results/gdl1.json"
+    results = json.loads(file.read_text()) if file.exists() else {}
+    tasks = [(scene, frame) for scene in sys.argv[1].split(",") for frame in ("s00", "m00")]
+    tasks = [task for task in tasks if "/".join(task) not in results]
+    with ProcessPoolExecutor(3) as pool:
+        for task, values in pool.map(measure, tasks):
+            print(
+                *task,
+                "primal {:.3f} L2 {:.4f} L1 {:.4f}  mean L1 {:.3f} L2 {:.3f}".format(*values),
+                flush=True,
+            )
+            results["/".join(task)] = values
+            file.write_text(json.dumps(results))
+
+
+if __name__ == "__main__":
+    main()

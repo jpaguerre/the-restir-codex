@@ -1,98 +1,327 @@
-# Tables and figures on denoising and dynamic scenes. usage: dnfigs.py name...
-import sys; A0=sys.argv[1:]; sys.argv=sys.argv[:1]; sys.path.insert(0,'tools'); from figs import *; from scipy.stats import spearmanr
-R.N.update({'PTAA':'PT (area)','GRPT':'PT-R','GRPTU':'PT-R (u)','COND':'Suffix','CONDU':'Suffix (u)','SPLATB':'Splat','GATHER':'Gather','HIST':'Hist'})
-ME=['PT','GI','FG','FGPLUS','COND','CONDU','GRPT','GRPTU','SPLATB','AREAPT','GATHER','HIST','BDPT','GDPT']; DS=['veach-ajar','kitchen','bistro','coffee']; DY=['veach-ajar','kitchen']; DD=run.R/'results/dn'; YD=run.R/'results/dyn'
-rd=lambda d,s,m: json.loads(p.read_text()) if (p:=d/'m'/f'{s}_{m}.json').exists() else None
-geo=lambda v: float(np.exp(np.mean(np.log(v)))) if np.isfinite(v).all() else np.nan
-ff=lambda v: r'$>\!10^3$' if v>1000 else R.f(v)
-def bold(col): # list of values -> strings, lowest in bold
-    b=np.nanmin(col); return [r'\textbf{%s}'%ff(v) if v==b else ff(v) for v in col]
-def dn(m,k,z,c,sc=DS): return geo([(rd(DD,s,m) or {}).get(k,{}).get(z,{}).get(c,np.nan) if z else (rd(DD,s,m) or {}).get(k,{}).get(c,np.nan) for s in sc])
-def tab(name,cap,label,head,spec,rows,fs='{7.6}{9.4}',sep='3.2pt',star='*'):
-    (R.P/f'{name}.tex').write_text('\\begin{table%s}[t]\n\\centering\n\\caption{%s}\n\\label{%s}\n\\fontsize%s\\selectfont\n\\setlength{\\tabcolsep}{%s}\n\\begin{tabular}{@{}%s@{}}\n\\toprule\n%s\n\\midrule\n%s\n\\bottomrule\n\\end{tabular}\n\\end{table%s}\n'%(star,cap,label,fs,sep,spec,head,'\n'.join(rows),star),encoding='utf8')
+"""Tables and figures of the denoising study and of the dynamic scenes -> output. usage: dnfigs.py name ...
+
+Names: tab_dn, tab_dyn, f_dn, f_dnscatter, f_dyn, f_rec, and rank, which prints rank correlations."""
+
+import sys
+import metrics, numpy as np, results, run
+from correlation import partial_correlation
+from dynm import brightness_ratio, visible_lights
+from figs import crop, exposure
+from img import geometric_mean, tonemap
+from latex import MIDRULE, bold, number, row, write_table
+from names import ALL_LABELS, DENOISING_SCENES, DYNAMIC_SCENES, SCENES, STUDY_METHODS
+from plots import *
+from scipy.stats import rankdata, spearmanr
+
+FILTERS = {"noisy": "Noisy", "optix": "OptiX", "svgf": "SVGF"}
+CONDITIONS = {
+    "S": "Static",
+    "C": "C",
+    "L": "L",
+    "O": "O",
+    "CL": "C+L",
+    "CO": "C+O",
+    "LO": "L+O",
+    "CLO": "All",
+}
+UNBIASED = ("GRPTU", "CONDU")
+COMPARED = [method for method in STUDY_METHODS if method not in UNBIASED]
+TABLE_METHODS = ["PT", "PTAA"] + STUDY_METHODS[1:]  # path tracing with both integration domains
+CROP_SIZE = (150, 120)
+MAXIMUM = 1000  # larger errors are not stated
+
+
+def denoised(scene, method, *keys):
+    """Value of the denoising study. Keys: filter, then flicker, or s or m and the measure."""
+    return results.nested(results.study("dn", scene, method), *keys)
+
+
+def denoised_mean(method, *keys):
+    """Geometric mean over the scenes, or NaN if a scene is missing."""
+    values = [denoised(scene, method, *keys) for scene in DENOISING_SCENES]
+    return geometric_mean(values) if np.isfinite(values).all() else np.nan
+
+
+def format_column(values):
+    """Set the lowest value in bold and state only the order of magnitude of very large errors."""
+    lowest = np.nanmin(values)
+    cells = [r"$>\!10^3$" if value > MAXIMUM else number(value) for value in values]
+    return [bold(cell) if value == lowest else cell for cell, value in zip(cells, values)]
+
+
+def table_rows(methods, columns):
+    """columns: values of all methods for every column."""
+    columns = [format_column(column) for column in columns]
+    return [row(ALL_LABELS[method], *cells) for method, *cells in zip(methods, *columns)]
+
+
+def filter_head(groups):
+    """Head with the three filters below every group."""
+    spans = row("", *[r"\multicolumn{3}{c}{%s}" % group for group in groups]).strip()
+    rules = ""
+    for i in range(len(groups)):
+        trim = "l" if i == len(groups) - 1 else "lr"
+        rules += r"\cmidrule(%s){%d-%d}" % (trim, 3 * i + 2, 3 * i + 4)
+    return "\n".join([spans, rules, row("Method", *[*FILTERS.values()] * len(groups))])
+
+
+def filter_columns(groups):
+    return "l" + r"rrr@{\hspace{8pt}}" * (groups - 1) + "rrr"
+
+
+def write_denoising_means():
+    caption = (
+        "Error before and after denoising, geometric means over four scenes (Veach, ajar; Kitchen; Bistro "
+        "interior; Coffee maker). Noisy, output of the method; OptiX, learned temporal denoiser; SVGF, "
+        "spatiotemporal variance-guided filter; flicker, mean relative change between consecutive frames of "
+        "a static view; PT (area), path tracing that integrates over the area of a pixel; (u), "
+        "configuration with ray-traced weights in the direct illumination stage. The lowest value of each "
+        "column is set in bold"
+    )
+    groups = {
+        "relMSE, static": ("s", "relmse"),
+        "relMSE, motion": ("m", "relmse"),
+        "FLIP, static": ("s", "flip"),
+        "FLIP, motion": ("m", "flip"),
+        "Flicker, static": ("flicker",),
+    }
+    columns = [
+        [denoised_mean(method, name, *keys) for method in TABLE_METHODS]
+        for keys in groups.values()
+        for name in FILTERS
+    ]
+    rows = table_rows(TABLE_METHODS, columns)
+    write_table("tab_denoise", caption, "tab:denoise", filter_head(groups), filter_columns(5), rows)
+
+
+def write_denoising_scenes():
+    rows = []
+    for key, title in (("s", "Static camera"), ("m", "Moving camera")):
+        if rows:
+            rows.append(MIDRULE)
+        columns = [
+            [denoised(scene, method, name, key, "relmse") for method in TABLE_METHODS]
+            for scene in DENOISING_SCENES
+            for name in FILTERS
+        ]
+        rows.append(r"\multicolumn{13}{@{}l}{\textit{%s}} \\" % title)
+        rows += table_rows(TABLE_METHODS, columns)
+    caption = "relMSE before and after denoising for each scene"
+    head = filter_head([SCENES[scene] for scene in DENOISING_SCENES])
+    label = "tab:denoisescenes"
+    write_table("tab_denoise_scenes", caption, label, head, filter_columns(4), rows, gap="3.4pt")
+
+
 def tab_dn():
-    ME=['PT','PTAA']+globals()['ME'][1:]   # path tracing with both integration domains
-    K=['noisy','optix','svgf']; cols=[[dn(m,k,z,c) for m in ME] for z,c in (('s','relmse'),('m','relmse'),('s','flip'),('m','flip')) for k in K]+[[dn(m,k,None,'flicker') for m in ME] for k in K]
-    C=[bold(c) for c in cols]; rows=[R.N[m]+' & '+' & '.join(c[i] for c in C)+r' \\' for i,m in enumerate(ME)]
-    h=r'''& \multicolumn{3}{c}{relMSE, static} & \multicolumn{3}{c}{relMSE, motion} & \multicolumn{3}{c}{FLIP, static} & \multicolumn{3}{c}{FLIP, motion} & \multicolumn{3}{c}{Flicker, static} \\
-\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}\cmidrule(lr){11-13}\cmidrule(l){14-16}
-Method'''+' & Noisy & OptiX & SVGF'*5+r' \\'
-    tab('tab_denoise','Error before and after denoising, geometric means over four scenes (Veach, ajar; Kitchen; Bistro interior; Coffee maker). Noisy, output of the method; OptiX, learned temporal denoiser; SVGF, spatiotemporal variance-guided filter; flicker, mean relative change between consecutive frames of a static view; PT (area), path tracing that integrates over the area of a pixel; (u), configuration with ray-traced weights in the direct illumination stage. The lowest value of each column is set in bold','tab:denoise',h,'l'+'rrr@{\\hspace{8pt}}'*4+'rrr',rows,sep='2.6pt')
-    rows=[]
-    C={(s,z,k):bold([(rd(DD,s,m) or {}).get(k,{}).get(z,{}).get('relmse',np.nan) for m in ME]) for s in DS for z in 'sm' for k in K}
-    for z,t in (('s','Static camera'),('m','Moving camera')):
-        rows+=[(r'\midrule'+'\n' if z=='m' else '')+r'\multicolumn{13}{@{}l}{\textit{%s}} \\'%t]+[R.N[m]+' & '+' & '.join(C[s,z,k][i] for s in DS for k in K)+r' \\' for i,m in enumerate(ME)]
-    h=' & '.join(['']+[r'\multicolumn{3}{c}{%s}'%R.S[s] for s in DS])+r' \\'+'\n'+r'\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}\cmidrule(l){11-13}'+'\nMethod'+' & Noisy & OptiX & SVGF'*4+r' \\'
-    tab('tab_denoise_scenes','relMSE before and after denoising for each scene','tab:denoisescenes',h,'l'+'rrr@{\\hspace{8pt}}'*3+'rrr',rows,sep='3.4pt')
-def rank():
-    # does the order of the methods survive denoising?
-    for z in 'sm':
-        for k in ('optix','svgf'): print(z,k,'Spearman noisy/denoised per scene',[round(spearmanr([rd(DD,s,m)['noisy'][z]['relmse'] for m in ME],[rd(DD,s,m)[k][z]['relmse'] for m in ME])[0],2) for s in DS],'geomean %.2f'%spearmanr([dn(m,'noisy',z,'relmse') for m in ME],[dn(m,k,z,'relmse') for m in ME])[0])
-    J=R.J; M=[m for m in ME if m not in('GRPTU','CONDU')]; q=lambda s,m: J[s].get({'SPLATB':'SPLATB'}.get(m,m),{}).get('scorr',np.nan)
-    for k in ('optix','svgf'):
-        x=np.array([[q(s,m) for m in M] for s in DS]); y=np.array([[np.log(rd(DD,s,m)[k]['s']['relmse']/rd(DD,s,m)['noisy']['s']['relmse']) for m in M] for s in DS]); print(k,'spatial corr vs log gain, per scene',[round(spearmanr(a,b,nan_policy='omit')[0],2) for a,b in zip(x,y)])
-    print({k:np.round([rd(DD,s,m)[k]['ms'] for s in DS for m in ME],2).min() for k in('optix','svgf')})
-def f_dn():
-    R.style(); cols=['PT','FGPLUS','COND','GRPT','AREAPT','GATHER','HIST','BDPT','GDPT','REF']; S=['kitchen','bistro']; CC={'kitchen':(372,392),'bistro':(600,330)}; sz=(150,120); F=plt.figure(figsize=(W,6*W/10*sz[1]/sz[0]+.95)); g=F.add_gridspec(2,1,hspace=.085,left=.022,right=.998,top=.972,bottom=.02)
-    for a_,s in enumerate(S):
-        e=EXPO.get(s,1.); x,y=CC[s]; sub=g[a_].subgridspec(3,len(cols),wspace=.03,hspace=.2)
-        for j,m in enumerate(cols):
-            Z=None if m=='REF' else np.load(DD/'out'/s/f'{m}_b.npz'); r=metrics.ref(s,'PT')
-            for i,k in enumerate(('noisy','optix','svgf')):
-                a=F.add_subplot(sub[i,j]); nude(a); im=r if m=='REF' else Z[k].astype(np.float32); a.imshow(tm(im,e)[y:y+sz[1],x:x+sz[0]],interpolation='nearest')
-                if i==0: a.set_title('Reference' if m=='REF' else R.N[m],fontsize=6.8,pad=2)
-                if j==0: a.set_ylabel(('Noisy','OptiX','SVGF')[i],fontsize=6.6,labelpad=1.5)
-                if m!='REF': a.text(.5,-.03,R.f(rd(DD,s,m)[k]['m']['relmse']),transform=a.transAxes,ha='center',va='top',fontsize=6)
-    save(F,'f_denoise')
-MAN={('m','HIST'):(3,-2,'left','center'),('m','BDPT'):(-2,-3,'left','top'),('m','GRPT'):(3,1,'left','center'),('m','SPLATB'):(3,-1,'left','center'),('m','COND'):(3,1,'left','center'),('m','GATHER'):(0,-3,'center','top')}
-def f_dnscatter():
-    R.style(); F,A=plt.subplots(1,2,figsize=(3.35,1.95),sharey=True); J=R.J
-    q=lambda m: np.mean([J[s].get({'SPLATB':'SPLATB'}.get(m,m),{}).get('scorr',np.nan) for s in DS]); M=[m for m in ME if m not in('GRPTU','CONDU')]
-    for a,z,t in zip(A,'sm',('static camera','moving camera')):
-        X=[dn(m,'noisy',z,'relmse') for m in M]; Y=[dn(m,'optix',z,'relmse') for m in M]; a.scatter(X,Y,s=13,color=B,zorder=3,lw=0); a.set_xscale('log'); a.set_yscale('log'); a.set_title(t,fontsize=7.5,pad=2); a.set_xlabel('relMSE, noisy',fontsize=7,labelpad=1); a.tick_params(labelsize=6.3,pad=1.5)
-        done=[]
-        for m,x,y in sorted(zip(M,X,Y),key=lambda v:v[2]):
-            if m in('AREAPT','SPLATB') and z=='s': continue
-            lx=np.log10(x); ly=np.log10(y); up=any(abs(lx-u)<.42 and 0<=ly-v<.09 for u,v in done); done.append((lx,ly)); l='Gather, Splat, Area-PT' if z=='s' and m=='GATHER' else R.N[m]; right=lx>-.35; up=False
-            if (z,m) in MAN: dx,dy,h,v=MAN[z,m]; a.annotate(l,(x,y),xytext=(dx,dy),textcoords='offset points',fontsize=5.4,ha=h,va=v); continue
-            a.annotate(l,(x,y),xytext=(-3 if right else 3,2.5 if up else -1),textcoords='offset points',fontsize=5.4,ha='right' if right else 'left',va='bottom' if up else 'center')
-    A[0].set_ylabel('relMSE after OptiX',fontsize=7,labelpad=1); F.tight_layout(pad=.25,w_pad=.5); save(F,'f_dnscatter')
-def partial():
-    # correlation of spatial correlation and denoising gain, controlled for the noisy error (rank partial correlation)
-    from scipy.stats import rankdata; J=R.J; M=[m for m in ME if m not in('GRPTU','CONDU')]; q=lambda s,m: J[s][{'SPLATB':'SPLATB'}.get(m,m)]['scorr']
-    M2=[m for m in M if m not in('AREAPT','SPLATB')]   # identical to Gather for a static camera
-    for MM in (M,M2,[m for m in M2 if m!='GDPT']):
-        for k in('optix','svgf'):
-            o=[]
-            for s in DS:
-                ok=[m for m in MM if m in J[s] or m=='SPLATB']; a=rankdata([q(s,m) for m in ok]); n=np.log([rd(DD,s,m)['noisy']['s']['relmse'] for m in ok]); b=rankdata(np.log([rd(DD,s,m)[k]['s']['relmse'] for m in ok])-n); c=rankdata(n); r=np.corrcoef([a,b,c]); o.append((round(r[0,1],2),round(r[1,2],2),round((r[0,1]-r[0,2]*r[1,2])/np.sqrt((1-r[0,2]**2)*(1-r[1,2]**2)),2)))
-            print(len(MM),k,'(scorr~gain, noisy~gain, partial)',o)
+    write_denoising_means()
+    write_denoising_scenes()
+
+
 def tab_dyn():
-    co=['S','C','L','O','CL','CO','LO','CLO']; h1=['Static','C','L','O','C+L','C+O','L+O','All']; rows=[]
-    B={(s,c,k):[(rd(YD,s,m) or {}).get(c,{}).get(k,np.nan) for m in ME] for s in DY for c in co for k in('relmse','ratio')}
-    for i,m in enumerate(ME): rows.append(R.N[m]+' & '+' & '.join(bold(B[s,c,'relmse'])[i] for s in DY for c in co)+r' \\')
-    h=r'& \multicolumn{8}{c}{%s} & \multicolumn{8}{c}{%s} \\'%tuple(R.S[s] for s in DY)+'\n\\cmidrule(lr){2-9}\\cmidrule(l){10-17}\nMethod & '+' & '.join(h1*2)+r' \\'
-    tab('tab_dynamic','relMSE in scenes with moving camera (C), light source (L), and objects (O), and their combinations. All movements last 24 frames and end in the configuration of the reference. The lowest value of each column is set in bold','tab:dynamic',h,'l'+'r'*8+'@{\\hspace{8pt}}'+'r'*8,rows,fs='{7.2}{9}',sep='2.5pt')
-    rows=[R.N[m]+' & '+' & '.join('--' if not np.isfinite(B[s,c,'ratio'][i]) else f"{B[s,c,'ratio'][i]:.2f}" for s in DY for c in co)+r' \\' for i,m in enumerate(ME)]
-    tab('tab_dynratio','Mean value of the image, without directly visible light sources, divided by that of the reference at the end of the movements of Table~\\ref{tab:dynamic}. Values below one indicate illumination that lags behind the brightening scene','tab:dynratio',h,'l'+'r'*8+'@{\\hspace{8pt}}'+'r'*8,rows,fs='{7.2}{9}',sep='2.5pt')
+    head = "\n".join(
+        [
+            r"& \multicolumn{8}{c}{%s} & \multicolumn{8}{c}{%s} \\"
+            % tuple(SCENES[s] for s in DYNAMIC_SCENES),
+            r"\cmidrule(lr){2-9}\cmidrule(l){10-17}",
+            row("Method", *[*CONDITIONS.values()] * 2),
+        ]
+    )
+    style = dict(font="{7.2}{9}", gap="2.5pt")
+    alignment = "l" + "r" * 8 + r"@{\hspace{8pt}}" + "r" * 8
+    pairs = [(scene, condition) for scene in DYNAMIC_SCENES for condition in CONDITIONS]
+    value = lambda scene, method, *keys: results.nested(results.study("dyn", scene, method), *keys)
+
+    caption = (
+        "relMSE in scenes with moving camera (C), light source (L), and objects (O), and their "
+        "combinations. All movements last 24 frames and end in the configuration of the reference. The "
+        "lowest value of each column is set in bold"
+    )
+    columns = [[value(scene, m, condition, "relmse") for m in STUDY_METHODS] for scene, condition in pairs]
+    rows = table_rows(STUDY_METHODS, columns)
+    write_table("tab_dynamic", caption, "tab:dynamic", head, alignment, rows, **style)
+
+    caption = (
+        "Mean value of the image, without directly visible light sources, divided by that of the reference "
+        r"at the end of the movements of Table~\ref{tab:dynamic}. Values below one indicate illumination "
+        "that lags behind the brightening scene"
+    )
+    rows = []
+    for method in STUDY_METHODS:
+        ratios = [value(scene, method, condition, "ratio") for scene, condition in pairs]
+        cells = [f"{ratio:.2f}" if np.isfinite(ratio) else "--" for ratio in ratios]
+        rows.append(row(ALL_LABELS[method], *cells))
+    write_table("tab_dynratio", caption, "tab:dynratio", head, alignment, rows, **style)
+
+
+def rank():
+    """Order of the methods before and after denoising, and relation of correlation and gain."""
+    errors = lambda scene, name, key, methods: np.array(
+        [denoised(scene, method, name, key, "relmse") for method in methods]
+    )
+    for key, camera in (("s", "static"), ("m", "motion")):
+        for name in ("optix", "svgf"):
+            values = []
+            for scene in DENOISING_SCENES:
+                noisy, filtered = (errors(scene, n, key, STUDY_METHODS) for n in ("noisy", name))
+                values.append(round(float(spearmanr(noisy, filtered)[0]), 2))
+            means = [[denoised_mean(m, n, key, "relmse") for m in STUDY_METHODS] for n in ("noisy", name)]
+            print(f"{camera}, order before and after {name}: {values}, means {spearmanr(*means)[0]:.2f}")
+
+    # Area-PT and Splat are identical to Gather for a static camera
+    distinct = [method for method in COMPARED if method not in ("AREAPT", "SPLATB")]
+    for methods in (COMPARED, distinct, [method for method in distinct if method != "GDPT"]):
+        for name in ("optix", "svgf"):
+            values = []
+            for scene in DENOISING_SCENES:
+                noise = np.log(errors(scene, "noisy", "s", methods))
+                gain = rankdata(np.log(errors(scene, name, "s", methods)) - noise)
+                correlation = rankdata([results.get(scene, method, "scorr") for method in methods])
+                noise = rankdata(noise)
+                pairs = partial_correlation(correlation, gain), partial_correlation(noise, gain)
+                values.append((*pairs, partial_correlation(correlation, gain, noise)))
+            print(f"{len(methods)} methods, {name}: (correlation~gain, noise~gain, partial) {values}")
+
+
+def comparison(name, scenes, methods, variants, read, error):
+    """Enlarged regions of the methods (columns) for several variants (rows) in two scenes.
+
+    scenes: corner of the region; read(scene, method): images; error(scene, method, variant): relMSE."""
+    ratio = CROP_SIZE[1] / CROP_SIZE[0]
+    figure = plt.figure(figsize=(WIDTH, 6 * WIDTH / 10 * ratio + 0.95))
+    margins = dict(left=0.022, right=0.998, top=0.972, bottom=0.02)
+    outer = figure.add_gridspec(2, 1, hspace=0.085, **margins)
+    for area, (scene, corner) in zip(outer, scenes.items()):
+        grid = area.subgridspec(3, len(methods) + 1, wspace=0.03, hspace=0.2)
+        for j, method in enumerate([*methods, "REF"]):
+            is_reference = method == "REF"
+            images = [metrics.ref(scene, "PT")] * 3 if is_reference else read(scene, method)
+            for i, (image, (variant, label)) in enumerate(zip(images, variants.items())):
+                axes = figure.add_subplot(grid[i, j])
+                pixels = crop(tonemap(image, exposure(scene)), corner, CROP_SIZE)
+                show(axes, pixels, interpolation="nearest")
+                if i == 0:
+                    title = "Reference" if is_reference else ALL_LABELS[method]
+                    axes.set_title(title, fontsize=6.8, pad=2)
+                if j == 0:
+                    axes.set_ylabel(label, fontsize=6.6, labelpad=1.5)
+                if not is_reference:
+                    style = dict(transform=axes.transAxes, ha="center", va="top", fontsize=6)
+                    axes.text(0.5, -0.03, number(error(scene, method, variant)), **style)
+    save(figure, name)
+
+
+def f_dn():
+    """Images after the camera motion before and after denoising."""
+
+    def read(scene, method):
+        images = np.load(run.ROOT / f"results/dn/out/{scene}/{method}_b.npz")
+        return [images[name].astype(np.float32) for name in FILTERS]
+
+    scenes = {"kitchen": (372, 392), "bistro": (600, 330)}
+    methods = ["PT", "FGPLUS", "COND", "GRPT", "AREAPT", "GATHER", "HIST", "BDPT", "GDPT"]
+    error = lambda scene, method, name: denoised(scene, method, name, "m", "relmse")
+    comparison("f_denoise", scenes, methods, FILTERS, read, error)
+
+
 def f_dyn():
-    R.style(); cols=['PT','GI','FGPLUS','COND','GRPT','SPLATB','GATHER','BDPT','GDPT','REF']; sz=(150,120); CC={'veach-ajar':(600,360),'kitchen':(372,392)}; F=plt.figure(figsize=(W,6*W/10*sz[1]/sz[0]+.95)); g=F.add_gridspec(2,1,hspace=.085,left=.022,right=.998,top=.972,bottom=.02)
-    for a_,s in enumerate(DY):
-        e=EXPO.get(s,1.); x,y=CC[s]; sub=g[a_].subgridspec(3,len(cols),wspace=.03,hspace=.2)
-        for j,m in enumerate(cols):
-            for i,(c,l) in enumerate((('S','Static'),('L','Light'),('CLO','All'))):
-                a=F.add_subplot(sub[i,j]); nude(a); im=metrics.ref(s,'PT') if m=='REF' else metrics.frame(str(YD/s/f'{m}_{c}_00.A.output.0.exr'),m); a.imshow(tm(im,e)[y:y+sz[1],x:x+sz[0]],interpolation='nearest')
-                if i==0: a.set_title('Reference' if m=='REF' else R.N[m],fontsize=6.8,pad=2)
-                if j==0: a.set_ylabel(l,fontsize=6.6,labelpad=1.5)
-                if m!='REF': a.text(.5,-.03,R.f(rd(YD,s,m)[c]['relmse']),transform=a.transAxes,ha='center',va='top',fontsize=6)
-    save(F,'f_dynamic')
-SR=[('GI','#8a8a8a',':'),('FG','#8a8a8a','--'),('FGPLUS',O,'-'),('COND','#8a8a8a','-.'),('GRPT',B,'--'),('SPLATB',G,'--'),('GATHER',B,'-'),('BDPT',G,'-'),('GDPT',O,'--')]
+    """Images at the end of the movements."""
+    variants = {"S": "Static", "L": "Light", "CLO": "All"}
+
+    def read(scene, method):
+        folder = run.ROOT / "results/dyn" / scene
+        return [metrics.frame(folder / f"{method}_{name}_00.A.output.0.exr", method) for name in variants]
+
+    scenes = {"veach-ajar": (600, 360), "kitchen": (372, 392)}
+    methods = ["PT", "GI", "FGPLUS", "COND", "GRPT", "SPLATB", "GATHER", "BDPT", "GDPT"]
+    error = lambda scene, method, name: results.nested(results.study("dyn", scene, method), name, "relmse")
+    comparison("f_dynamic", scenes, methods, variants, read, error)
+
+
+# x, y and alignment of the labels of f_dnscatter for the moving camera, in points
+SCATTER_LABELS = {
+    "HIST": (3, -2, "left", "center"),
+    "BDPT": (-2, -3, "left", "top"),
+    "GRPT": (3, 1, "left", "center"),
+    "SPLATB": (3, -1, "left", "center"),
+    "COND": (3, 1, "left", "center"),
+    "GATHER": (0, -3, "center", "top"),
+}
+
+
+def f_dnscatter():
+    """relMSE before and after the denoiser of OptiX."""
+    figure, panels = plt.subplots(1, 2, figsize=(3.35, 1.95), sharey=True)
+    for axes, key, title in zip(panels, "sm", ("static camera", "moving camera")):
+        points = {
+            method: [denoised_mean(method, name, key, "relmse") for name in ("noisy", "optix")]
+            for method in COMPARED
+        }
+        axes.scatter(*zip(*points.values()), s=13, color=BLUE, zorder=3, lw=0)
+        axes.set_xscale("log")
+        axes.set_yscale("log")
+        axes.set_title(title, fontsize=7.5, pad=2)
+        axes.set_xlabel("relMSE, noisy", fontsize=7, labelpad=1)
+        axes.tick_params(labelsize=6.3, pad=1.5)
+        for method, point in points.items():
+            label = ALL_LABELS[method]
+            if key == "s" and method in ("AREAPT", "SPLATB"):
+                continue  # they coincide with Gather
+            if key == "s" and method == "GATHER":
+                label = "Gather, Splat, Area-PT"
+            is_right = np.log10(point[0]) > -0.35
+            position = (-3, -1, "right", "center") if is_right else (3, -1, "left", "center")
+            if key == "m":
+                position = SCATTER_LABELS.get(method, position)
+            dx, dy, horizontal, vertical = position
+            style = dict(textcoords="offset points", fontsize=5.4, ha=horizontal, va=vertical)
+            axes.annotate(label, point, xytext=(dx, dy), **style)
+    panels[0].set_ylabel("relMSE after OptiX", fontsize=7, labelpad=1)
+    figure.tight_layout(pad=0.25, w_pad=0.5)
+    save(figure, "f_dnscatter")
+
+
+RECOVERY_CURVES = [
+    ("GI", LIGHT_GRAY, ":"),
+    ("FG", LIGHT_GRAY, "--"),
+    ("FGPLUS", ORANGE, "-"),
+    ("COND", LIGHT_GRAY, "-."),
+    ("GRPT", BLUE, "--"),
+    ("SPLATB", GREEN, "--"),
+    ("GATHER", BLUE, "-"),
+    ("BDPT", GREEN, "-"),
+    ("GDPT", ORANGE, "--"),
+]
+
+
 def f_rec():
-    R.style(); F,A=plt.subplots(1,2,figsize=(W,1.95),sharey=True); K=[0,1,2,4,8,16,32,64,128]; out={}
-    for a,s in zip(A,DY):
-        em=load(run.R/'results/dn'/s/'guide1/x_a00.VB.emissive.0.exr').max(-1)>0
-        for m,c,l in SR:
-            r=np.minimum(metrics.ref(s,m),50)[~em].mean(); d=run.R/'results/dynrec'/s; y=[np.minimum(metrics.frame(str(d/f"{m}_L_{'00' if k==0 else 'r%04d'%k}.A.output.0.exr"),m),50)[~em].mean()/r for k in K]; out[s,m]=y; a.plot(range(len(K)),y,color=c,ls=l,lw=1.3,label=R.N[m]); print(s,m,np.round(y,2))
-        a.axhline(1,color='#bbbbbb',lw=.6,zorder=0); a.set_xticks(range(len(K))); a.set_xticklabels(K); a.set_title(R.S[s],fontsize=8,pad=3); a.set_xlabel('frames after the light has stopped',fontsize=7.5,labelpad=1); a.tick_params(labelsize=7); a.set_ylim(0,1.15)
-    A[0].set_ylabel('mean value / reference',fontsize=7.5); H,Lb=A[0].get_legend_handles_labels(); F.legend(H,Lb,loc='upper center',ncol=9,frameon=False,fontsize=7.2,handlelength=1.9,columnspacing=1.1,handletextpad=.4); F.tight_layout(pad=.3,rect=(0,0,1,.91)); save(F,'f_recovery')
-for n in A0: globals()[n]()
+    """Brightness after the light has stopped."""
+    frames = [0, 1, 2, 4, 8, 16, 32, 64, 128]
+    figure, panels = plt.subplots(1, 2, figsize=(WIDTH, 1.95), sharey=True)
+    for axes, scene in zip(panels, DYNAMIC_SCENES):
+        folder = run.ROOT / "results/dynrec" / scene
+        mask = ~visible_lights(scene)
+        for method, color, line in RECOVERY_CURVES:
+            reference = metrics.ref(scene, method)
+            ratios = []
+            for frame in frames:
+                name = f"r{frame:04d}" if frame else "00"
+                image = metrics.frame(folder / f"{method}_L_{name}.A.output.0.exr", method)
+                ratios.append(brightness_ratio(image, reference, mask))
+            axes.plot(range(len(frames)), ratios, color=color, ls=line, lw=1.3, label=ALL_LABELS[method])
+            print(scene, method, np.round(ratios, 2))
+        axes.axhline(1, color="#bbbbbb", lw=0.6, zorder=0)
+        axes.set_xticks(range(len(frames)), frames)
+        axes.set_title(SCENES[scene], fontsize=8, pad=3)
+        axes.set_xlabel("frames after the light has stopped", fontsize=7.5, labelpad=1)
+        axes.tick_params(labelsize=7)
+        axes.set_ylim(0, 1.15)
+    panels[0].set_ylabel("mean value / reference", fontsize=7.5)
+    handles, labels = panels[0].get_legend_handles_labels()
+    figure.legend(handles, labels, loc="upper center", handlelength=1.9, **COMPACT_LEGEND)
+    figure.tight_layout(pad=0.3, rect=(0, 0, 1, 0.91))
+    save(figure, "f_recovery")
+
+
+if __name__ == "__main__":
+    for name in sys.argv[1:]:
+        globals()[name]()

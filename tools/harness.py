@@ -1,173 +1,384 @@
-# Runs inside Mogwai. Job description comes from the JSON file named by RESTIR_JOB.
-# modes: "ref"  - accumulate a path-traced reference
-#        "still"- warm up with history, then save N consecutive un-accumulated frames
-#        "move" - replay a camera translation, save the final frame (noisy), and its reference if ref_spp>0
-#        "time" - GPU time of the method pass, median over frames
+"""Runs inside Mogwai and executes the job described by the JSON file RESTIR_JOB (written by run.py).
+
+The function of every mode is named mode_<mode>. Images are saved as <tag><suffix>.<pass>.<output>.0.exr."""
+
 import json, os, sys, time, traceback
 from falcor import *
-J = json.load(open(os.environ['RESTIR_JOB'], encoding='utf-8'))
-os.makedirs(J['out'], exist_ok=True)
-log = open(os.path.join(J['out'], J['tag'] + '.txt'), 'w')
-def say(*a):
-    print(*a); log.write(' '.join(map(str, a)) + '\n'); log.flush()
 
-OLD = J.get('api', '') == '5.2'   # conditional-restir is based on Falcor 5.2: enum objects, explicit pass libraries, older names
-def mk(name, props):
-    if OLD:
-        props = dict(props); E = {'samplePattern': 'SamplePattern', 'precisionMode': 'AccumulatePrecision', 'emissiveSampler': 'EmissiveLightSamplerType'}
-        for k, e in E.items():
-            if isinstance(props.get(k), str): props[k] = getattr(globals()[e], props[k])
-        if isinstance(props.get('RTXDIOptions'), dict): o = RTXDIOptions(); o.biasCorrection = getattr(RTXDIBiasCorrection, props['RTXDIOptions']['biasCorrection']); props['RTXDIOptions'] = o
-    return createPass(name, props)
+job = json.load(open(os.environ["RESTIR_JOB"], encoding="utf-8"))
+os.makedirs(job["out"], exist_ok=True)
+log = open(os.path.join(job["out"], job["tag"] + ".txt"), "w")
 
-def build(accum):
-    if OLD:
-        for l in ('AccumulatePass.dll', 'GBuffer.dll', 'PathTracer.dll'): loadRenderPassLibrary(l)
-    g = RenderGraph('G')
-    vb = {'samplePattern': J.get('pattern', 'Center'), 'sampleCount': 16, 'useAlphaTest': True}
-    vb.update(J.get('vbuffer', {}))
-    g.addPass(mk('VBufferRT', vb), 'VB')
-    g.addPass(mk(J['pass'], J['props']), 'M')
-    g.addPass(mk('AccumulatePass', {'enabled': accum, 'precisionMode': J.get('bprec', 'Double') if accum else 'Single'}), 'A')
-    if J['mode'] == 'bench':
-        g.addPass(mk('AccumulatePass', {'enabled': True, 'precisionMode': J.get('bprec', 'Double')}), 'B')
-        g.addEdge('M.' + J.get('color', 'color'), 'B.input'); g.markOutput('B.output')
-    for s, d in J['edges']: g.addEdge('VB.' + s, 'M.' + d)
-    g.addEdge('M.' + J.get('color', 'color'), 'A.input')
-    g.markOutput('A.output')
-    for o in J.get('marks', []): g.markOutput('M.' + o)
-    return g
+# conditional-restir is based on Falcor 5.2: options as enum objects, explicit pass libraries, older names
+IS_OLD = job.get("api", "") == "5.2"
+MOTION_FRAMES = 24  # length of a movement in animated scenes
+ANIMATION_START = {"": None, "L": 1.0, "O": 3.0, "LO": 5.0}  # seconds: light, objects, both
 
-def run():
+
+def say(*values):
+    print(*values)
+    log.write(" ".join(map(str, values)) + "\n")
+    log.flush()
+
+
+def output_file(suffix):
+    return os.path.join(job["out"], job["tag"] + suffix)
+
+
+# Render graph
+
+
+def create_pass(name, options):
+    if IS_OLD:
+        options = dict(options)
+        enums = {
+            "samplePattern": "SamplePattern",
+            "precisionMode": "AccumulatePrecision",
+            "emissiveSampler": "EmissiveLightSamplerType",
+        }
+        for key, enum in enums.items():
+            if isinstance(options.get(key), str):
+                options[key] = getattr(globals()[enum], options[key])
+        if isinstance(options.get("RTXDIOptions"), dict):
+            rtxdi = RTXDIOptions()
+            rtxdi.biasCorrection = getattr(RTXDIBiasCorrection, options["RTXDIOptions"]["biasCorrection"])
+            options["RTXDIOptions"] = rtxdi
+    return createPass(name, options)
+
+
+def accumulator(enabled, precision):
+    return create_pass("AccumulatePass", {"enabled": enabled, "precisionMode": precision})
+
+
+def build_graph():
+    """VB: visibility buffer; M: the method; A: single frames or, for references, the average; B: running average."""
+    if IS_OLD:
+        for library in ("AccumulatePass.dll", "GBuffer.dll", "PathTracer.dll"):
+            loadRenderPassLibrary(library)
+    precision = job.get("precision", "Double")
+    color = "M." + job.get("color", "color")
+    is_reference = job["mode"] == "ref"
+
+    graph = RenderGraph("G")
+    options = {"samplePattern": "Center", "sampleCount": 16, "useAlphaTest": True}
+    options.update(job.get("vbuffer", {}))
+    graph.addPass(create_pass("VBufferRT", options), "VB")
+    graph.addPass(create_pass(job["pass"], job["props"]), "M")
+    graph.addPass(accumulator(is_reference, precision if is_reference else "Single"), "A")
+    if job["mode"] in ("bench", "conv"):
+        graph.addPass(accumulator(True, precision), "B")
+        graph.addEdge(color, "B.input")
+        graph.markOutput("B.output")
+    for source, target in job["edges"]:
+        graph.addEdge("VB." + source, "M." + target)
+    graph.addEdge(color, "A.input")
+    graph.markOutput("A.output")
+    for output in job.get("marks", []):
+        graph.markOutput("M." + output)
+    return graph
+
+
+def replace_graph(graph):
+    m.removeGraph(m.activeGraph)
+    m.addGraph(graph)
+
+
+GUIDE_SOURCES = {
+    "color": "M.color",
+    "albedo": "M.albedo",
+    "spec": "M.specularAlbedo",
+    "normal": "VB.guideNormalW",
+    "emissive": "VB.emissive",
+    "linearZ": "VB.linearZ",
+    "mvec": "VB.mvec",
+    "fw": "VR.pnFwidth",
+    "svgf": "S.Filtered image",
+    "mask": "VB.mask",
+}
+SVGF_EDGES = (
+    ("M.color", "Color"),
+    ("M.albedo", "Albedo"),
+    ("VB.emissive", "Emission"),
+    ("VB.posW", "WorldPosition"),
+    ("VB.guideNormalW", "WorldNormal"),
+    ("VR.pnFwidth", "PositionNormalFwidth"),
+    ("VB.linearZ", "LinearZ"),
+    ("VB.mvec", "MotionVec"),
+)
+
+
+def build_guide_graph():
+    """Layers for the denoisers, for the pixel center or averaged over several samples of the pixel area."""
+    is_center = job["sub"] == 1
+    graph = RenderGraph("G")
+    pattern = "Center" if is_center else "Stratified"
+    options = {"samplePattern": pattern, "sampleCount": 16, "useAlphaTest": True}
+    graph.addPass(create_pass("GBufferRT", options), "VB")
+    graph.addPass(create_pass("PathTracer", job["props"]), "M")
+    for name in ("vbuffer", "viewW", "mvec"):
+        graph.addEdge("VB." + name, "M." + name)
+    if "fw" in job["save"]:
+        graph.addPass(create_pass("GBufferRaster", {"samplePattern": "Center", "cull": "None"}), "VR")
+    if "svgf" in job["save"]:  # Falcor's own filter, used to check the port in tools/denoise
+        graph.addPass(create_pass("SVGFPass", {}), "S")
+        for source, target in SVGF_EDGES:
+            graph.addEdge(source, "S." + target)
+    for name in job["save"]:
+        if is_center:
+            graph.markOutput(GUIDE_SOURCES[name])
+        else:
+            graph.addPass(accumulator(True, "Single"), "A" + name)
+            graph.addEdge(GUIDE_SOURCES[name], "A%s.input" % name)
+            graph.markOutput("A%s.output" % name)
+    return graph
+
+
+# Rendering
+
+
+def render(frames=1):
+    for _ in range(frames):
+        m.renderFrame()
+
+
+def save(suffix):
+    m.frameCapture.baseFilename = job["tag"] + suffix
+    m.frameCapture.capture()
+
+
+def render_until(count, frames, max_seconds):
+    """Continue from frame 'count' to the given number of frames or up to the time limit."""
+    start = time.time()
+    while count < frames and time.time() - start < max_seconds:
+        render()
+        count += 1
+    return count, round(time.time() - start, 1)
+
+
+def save_timings():
+    """GPU time of every pass over a number of frames."""
+    profiler = m.profiler
+    start = getattr(profiler, "start_capture", None) or profiler.startCapture
+    end = getattr(profiler, "end_capture", None) or profiler.endCapture
+    profiler.enabled = True
+    render(8)
+    start()
+    render(job["timing"])
+    capture = end()
+    profiler.enabled = False
+    json.dump(capture, open(output_file("_prof.json"), "w"))
+
+
+class CameraPath:
+    """Translation by job["step"] per frame that ends at the reference view."""
+
+    def __init__(self):
+        # the camera properties are references: without a copy, the start would change with the camera
+        camera = m.scene.camera
+        self.position = float3(camera.position.x, camera.position.y, camera.position.z)
+        self.target = float3(camera.target.x, camera.target.y, camera.target.z)
+
+    def place(self, direction, distance):
+        """Move the camera to the given number of steps before the reference view."""
+        x, y, z = [direction * component * distance for component in job["step"]]
+        camera = m.scene.camera
+        camera.position = float3(self.position.x - x, self.position.y - y, self.position.z - z)
+        camera.target = float3(self.target.x - x, self.target.y - y, self.target.z - z)
+
+
+# Modes
+
+
+def mode_ref():
+    """Average of many frames, with an additional image after half of them."""
+    start = time.time()
+    count = 0
+    while count < job["frames"] and time.time() - start < job.get("max_s", 1e9):
+        render()
+        count += 1
+        if count == job.get("half", -1):
+            save("_half")
+    save("")
+    say("ref frames", count, "seconds", round(time.time() - start, 1))
+
+
+def mode_still():
+    """Single frames of a static view after a warm-up."""
+    render(job["warm"])
+    for i in range(job["n"]):
+        render(job.get("gap", 1))
+        save("_%02d" % i)
+
+
+def mode_history():
+    """Single frames at given times after an empty history."""
+    count = 0
+    for frame in job["at"]:
+        render(frame - count)
+        count = frame
+        save("_f%04d" % frame)
+
+
+def mode_conv():
+    """Running average after 1, 2, 4, 8, ... frames."""
+    count = 0
+    start = time.time()
+    while count < job["frames"] and time.time() - start < job["max_s"]:
+        render()
+        count += 1
+        if count == 1:
+            start = time.time()  # the first frame compiles the shaders
+        if count & (count - 1) == 0:
+            save("_c%05d" % count)
+    say("conv frames", count, "seconds", round(time.time() - start, 1))
+
+
+def mode_pos():
+    """World position of every pixel."""
+    graph = RenderGraph("P")
+    graph.addPass(create_pass("GBufferRT", {"samplePattern": "Center"}), "G")
+    graph.markOutput("G.posW")
+    replace_graph(graph)
+    render()
+    save("")
+
+
+def camera_motions():
+    """Repeated camera translations; the last frame of each is saved."""
+    path = CameraPath()
+    directions = job.get("dirs", [1, -1])
+    first = job.get("first", 0)
+    for i in range(first, first + job["reps"]):
+        for distance in range(job["move"], -1, -1):
+            path.place(directions[i % len(directions)], distance)
+            render()
+        save("_m%02d" % i)
+        say("end", m.scene.camera.position)
+
+
+def mode_moves():
+    render(job["warm"])
+    camera_motions()
+
+
+def mode_bench():
+    """Main experiment: consecutive static frames, GPU time, long average, and camera motions."""
+    render(job["warm"])
+    for i in range(job["n"]):
+        render()
+        save("_s%02d" % i)
+    save_timings()
+    count = job["warm"] + job["n"] + job["timing"] + 8
+    count, seconds = render_until(count, job["frames"], job["max_s"])
+    save("_long")
+    say("long frames", count, "seconds", seconds)
+    camera_motions()
+
+
+def save_guides(suffix):
+    """EXR files are half precision, which is insufficient for the depth and the motion vectors."""
+    save(suffix)
+    if job["sub"] == 1:
+        sys.path.insert(0, os.environ["RESTIR_PY310"])
+        import numpy as np
+
+        for name in ("linearZ", "mvec"):
+            layer = m.activeGraph.getOutput(GUIDE_SOURCES[name]).to_numpy()
+            np.save(output_file(suffix + "." + name + ".npy"), np.array(layer))
+
+
+def frame_sequences(save_frame):
+    """Sequences for the denoising study: a, static view; b and c, camera motions."""
+    path = CameraPath()
+    frames = job.get("sub", 1)
+    if "a" in job["seqs"]:
+        render(job["warm"])
+        for i in range(job["n"]):
+            render(frames)
+            save_frame("_a%02d" % i)
+    for sequence, direction in zip("bc", job["dirs2"]):
+        if sequence not in job["seqs"]:
+            continue
+        if job["mode"] == "seq" and "a" not in job["seqs"]:
+            render(job["warm"])
+        for i in range(job["move"] + 1):
+            path.place(direction, job["move"] - i)
+            render(frames)
+            save_frame("_%s%02d" % (sequence, i))
+
+
+def mode_seq():
+    frame_sequences(save)
+
+
+def mode_guide():
+    replace_graph(build_guide_graph())
+    frame_sequences(save_guides)
+
+
+def mode_dyn():
+    """Movements of camera (C), light (L) and objects (O); all end in the original configuration."""
+    path = CameraPath()
+    for condition in job["conds"]:
+        animation_start = ANIMATION_START[condition.replace("C", "")]
+        prefix = "_%s_" % (condition or "S")
+        path.place(0, 0)
+        if not job.get("noclock"):
+            m.clock.time = 0.0
+        render(job["warm"])
+        for repetition in range(job["reps"]):
+            if condition == "":
+                render()
+            else:
+                for i in range(MOTION_FRAMES + 1):
+                    if animation_start is not None:
+                        m.clock.time = animation_start + i / MOTION_FRAMES
+                    if "C" in condition:
+                        path.place(job["dirs2"][repetition % 2], MOTION_FRAMES - i)
+                    render()
+                    if i == 0:
+                        render(job.get("hold", 0))  # settle in the start configuration
+            save(prefix + "%02d" % repetition)
+            if repetition == 0:  # recovery after the movement has ended
+                count = 0
+                for frame in job.get("after", []):
+                    render(frame - count)
+                    count = frame
+                    save(prefix + "r%04d" % frame)
+    say("conds done")
+
+
+def load_scene():
+    if job.get("keepmat"):
+        flags = SceneBuilderFlags.DontMergeMaterials | SceneBuilderFlags.DontOptimizeMaterials
+        m.loadScene(job["scene"], buildFlags=flags)
+        m.scene.animated = False
+    else:
+        m.loadScene(job["scene"])
+
+
+def main():
     m.ui = False
     m.clock.pause()
-    (m.resizeSwapChain if OLD else m.resizeFrameBuffer)(J['w'], J['h'])
-    m.loadScene(J['scene'])
-    m.addGraph(build(J['mode'] == 'ref'))
-    m.frameCapture.outputDir = J['out']
-    cam = m.scene.camera
-    if 'cam' in J:
-        cam.position, cam.target, cam.up = [float3(*J['cam'][k]) for k in ('position', 'target', 'up')]
-    say('camera', cam.position, cam.target, cam.up, cam.focalLength)
-    V = lambda v: float3(v.x, v.y, v.z)   # copy: the camera properties are references, so 'cam.position = p - o' would otherwise change p
-    def moves():
-        p, tg = V(cam.position), V(cam.target); d = J['step']; N = J['move']; S = J.get('dirs', [1, -1])
-        for i in range(J.get('first', 0), J.get('first', 0) + J['reps']):
-            sg = S[i % len(S)]
-            for k in range(N, -1, -1):
-                o = [sg * x * k for x in d]; cam.position = float3(p.x - o[0], p.y - o[1], p.z - o[2]); cam.target = float3(tg.x - o[0], tg.y - o[1], tg.z - o[2]); m.renderFrame()
-            shot('_m%02d' % i); say('end', cam.position)
-    def shot(n):
-        m.frameCapture.baseFilename = J['tag'] + n; m.frameCapture.capture()
-    if J['mode'] == 'ref':
-        t = time.time(); n = 0
-        while n < J['frames'] and time.time() - t < J.get('max_s', 1e9):
-            m.renderFrame(); n += 1
-            if n == J.get('half', -1): shot('_half')
-        shot(''); say('ref frames', n, 'seconds', round(time.time() - t, 1))
-    elif J['mode'] == 'still':
-        for _ in range(J['warm']): m.renderFrame()
-        for i in range(J['n']):
-            for _ in range(J.get('gap', 1)): m.renderFrame()
-            shot('_%02d' % i)
-    elif J['mode'] == 'seeds':   # nearly independent repetitions: single frames separated by 'gap' frames, then further camera motions
-        for _ in range(J['warm']): m.renderFrame()
-        for i in range(J['n']):
-            for _ in range(J['gap']): m.renderFrame()
-            shot('_r%02d' % i)
-        if J['reps']: moves()
-    elif J['mode'] == 'pos':
-        g = m.activeGraph; m.removeGraph(g); g = RenderGraph('P'); g.addPass(mk('GBufferRT', {'samplePattern': 'Center'}), 'G'); g.markOutput('G.posW'); m.addGraph(g)
-        m.renderFrame(); shot('')
-    elif J['mode'] == 'bench':
-        # 1) static view: long warm-up, then consecutive single frames; 2) GPU time; 3) long-run average; 4) camera motion ending at the reference view
-        prof = m.profiler; start = getattr(prof, 'start_capture', None) or prof.startCapture; end = getattr(prof, 'end_capture', None) or prof.endCapture
-        def timed(n, name):
-            prof.enabled = True
-            for _ in range(8): m.renderFrame()
-            start()
-            for _ in range(n): m.renderFrame()
-            c = end(); prof.enabled = False
-            json.dump(c, open(os.path.join(J['out'], J['tag'] + '_' + name + '.json'), 'w'))
-        n = 0
-        for _ in range(J['warm']): m.renderFrame()
-        n += J['warm']
-        for i in range(J['n']): m.renderFrame(); shot('_s%02d' % i); n += 1
-        timed(J['timing'], 'prof'); n += J['timing'] + 8
-        t = time.time()
-        while n < J['frames'] and time.time() - t < J['max_s']: m.renderFrame(); n += 1
-        shot('_long'); say('long frames', n, 'seconds', round(time.time() - t, 1))
-        moves()
-    elif J['mode'] in ('seq', 'guide'):
-        # frame sequences for the denoising study: _a static view, _b/_c translations that end at the reference view
-        p, tg = V(cam.position), V(cam.target); d = J['step']; N = J['move']
-        if J['mode'] == 'guide':
-            g = m.activeGraph; m.removeGraph(g); g = RenderGraph('G'); ps = 'Center' if J['sub'] == 1 else 'Stratified'
-            g.addPass(mk('GBufferRT', {'samplePattern': ps, 'sampleCount': 16, 'useAlphaTest': True}), 'VB'); g.addPass(mk('PathTracer', J['props']), 'M')
-            for e in ('vbuffer', 'viewW', 'mvec'): g.addEdge('VB.' + e, 'M.' + e)
-            src = {'color': 'M.color', 'albedo': 'M.albedo', 'spec': 'M.specularAlbedo', 'normal': 'VB.guideNormalW', 'emissive': 'VB.emissive', 'linearZ': 'VB.linearZ', 'mvec': 'VB.mvec', 'fw': 'VR.pnFwidth', 'svgf': 'S.Filtered image', 'mask': 'VB.mask'}
-            if 'fw' in J['save']: g.addPass(mk('GBufferRaster', {'samplePattern': 'Center', 'cull': 'None'}), 'VR')
-            if 'svgf' in J['save']:   # Falcor's own filter, used to check the port in tools/denoise
-                g.addPass(mk('SVGFPass', {}), 'S')
-                for a, b in (('M.color', 'Color'), ('M.albedo', 'Albedo'), ('VB.emissive', 'Emission'), ('VB.posW', 'WorldPosition'), ('VB.guideNormalW', 'WorldNormal'), ('VR.pnFwidth', 'PositionNormalFwidth'), ('VB.linearZ', 'LinearZ'), ('VB.mvec', 'MotionVec')): g.addEdge(a, 'S.' + b)
-            for k in J['save']:
-                if J['sub'] == 1: g.markOutput(src[k])
-                else: g.addPass(mk('AccumulatePass', {'enabled': True, 'precisionMode': 'Single'}), 'A' + k); g.addEdge(src[k], 'A%s.input' % k); g.markOutput('A%s.output' % k)
-            m.addGraph(g)
-        def rend():
-            for _ in range(J.get('sub', 1)): m.renderFrame()
-        base = shot
-        def shot(n):
-            base(n)
-            if J['mode'] == 'guide' and J['sub'] == 1:   # EXR files are half precision, which is insufficient for depth
-                sys.path.insert(0, os.environ['RESTIR_PY310']); import numpy as np
-                for k in ('linearZ', 'mvec'): np.save(os.path.join(J['out'], J['tag'] + n + '.' + k + '.npy'), np.array(g.getOutput(src[k]).to_numpy()))
-        if 'a' in J['seqs']:
-            for _ in range(J['warm']): m.renderFrame()
-            for i in range(J['n']): rend(); shot('_a%02d' % i)
-        for q, sg in zip('bc', J['dirs2']):
-            if q not in J['seqs']: continue
-            if J['mode'] == 'seq' and 'a' not in J['seqs']:
-                for _ in range(J['warm']): m.renderFrame()
-            for i, k in enumerate(range(N, -1, -1)):
-                o = [sg * x * k for x in d]; cam.position = float3(p.x - o[0], p.y - o[1], p.z - o[2]); cam.target = float3(tg.x - o[0], tg.y - o[1], tg.z - o[2]); rend(); shot('_%s%02d' % (q, i))
-    elif J['mode'] == 'dyn':
-        # combinations of camera, light and object movement; every movement ends in the original configuration
-        p, tg = V(cam.position), V(cam.target); d = J['step']; N = 24; seg = {'': None, 'L': 1.0, 'O': 3.0, 'LO': 5.0}
-        def pose(sg, k): o = [sg * x * k for x in d]; cam.position = float3(p.x - o[0], p.y - o[1], p.z - o[2]); cam.target = float3(tg.x - o[0], tg.y - o[1], tg.z - o[2])
-        for c in J['conds']:
-            sc = seg[c.replace('C', '')]; mv = 'C' in c; pose(0, 0)
-            if not J.get('noclock'): m.clock.time = 0.0
-            for _ in range(J['warm']): m.renderFrame()
-            for r in range(J['reps']):
-                if c == '': m.renderFrame()
-                else:
-                    for j in range(N + 1):
-                        if sc is not None: m.clock.time = sc + j / N
-                        if mv: pose(J['dirs2'][r % 2], N - j)
-                        m.renderFrame()
-                        if j == 0:
-                            for _ in range(J.get('hold', 0)): m.renderFrame()   # settle in the start configuration
-                        if j in J.get('mid', []) and r == 0: shot('_%s_f%02d' % (c or 'S', j))
-                shot('_%s_%02d' % (c or 'S', r))
-                if r == 0 and J.get('after'):      # recovery after the movement has ended
-                    k = 0
-                    for q in J['after']:
-                        while k < q: m.renderFrame(); k += 1
-                        shot('_%s_r%04d' % (c or 'S', q))
-        say('conds done')
-    elif J['mode'] == 'moves':
-        for _ in range(J['warm']): m.renderFrame()
-        moves()
-    if J.get('timing', 0):
-        m.profiler.enabled = True
-        for _ in range(8): m.renderFrame()
-        (getattr(m.profiler, 'start_capture', None) or m.profiler.startCapture)()
-        for _ in range(J['timing']): m.renderFrame()
-        c = (getattr(m.profiler, 'end_capture', None) or m.profiler.endCapture)()
-        json.dump(c, open(os.path.join(J['out'], J['tag'] + '_prof.json'), 'w'))
-    say('DONE')
-try: run()
-except Exception: say('EXC', traceback.format_exc())
+    (m.resizeSwapChain if IS_OLD else m.resizeFrameBuffer)(job["w"], job["h"])
+    load_scene()
+    m.addGraph(build_graph())
+    m.frameCapture.outputDir = job["out"]
+    camera = m.scene.camera
+    if "cam" in job:
+        camera.position = float3(*job["cam"]["position"])
+        camera.target = float3(*job["cam"]["target"])
+        camera.up = float3(*job["cam"]["up"])
+    say("camera", camera.position, camera.target, camera.up, camera.focalLength)
+    globals()["mode_" + job["mode"]]()
+    if job.get("timing", 0):
+        save_timings()
+    say("DONE")
+
+
+try:
+    main()
+except Exception:
+    say("EXC", traceback.format_exc())
 log.close()
 exit()

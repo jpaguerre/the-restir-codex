@@ -38,7 +38,7 @@ struct ResolveReSTIR
     PathTracerParams params;                                ///< Runtime parameters.
     StructuredBuffer<PathReservoir> currReservoirs;          ///< Input per-pixel reservoirs after all resampling passes.
 #if USE_CONTROL_VARIATES
-    StructuredBuffer<float4> cvCurr;
+    StructuredBuffer<float4> cvCurr;                        ///< Control variates, used instead of the reservoirs.
 #endif
     RWTexture2D<float4> outputColor;                        ///< Output resolved color.
 

@@ -1,4 +1,5 @@
-// Stage 0 stores the cell key, the confidence, and the weight of each pixel. Stage 1 sums the confidences of the cell of each pixel.
+// Prepares the buffers of spatial reuse. Stage 0: cell and weight of each pixel; stage 1: sums over the cells;
+// stage 2: position, normal and, for control variates, albedo of the primary hits.
 #include "Scene/SceneDefines.slangh"
 #include "RaytracingCommon.slang"
 import Utils.Color.ColorHelpers;
@@ -8,6 +9,7 @@ import Reservoir;
 import Params;
 import ShiftMapping;
 import ReuseCells;
+
 struct CreateReuseCells
 {
     PathTracerParams params;
@@ -15,53 +17,91 @@ struct CreateReuseCells
     Texture2D<PackedHitInfo> vbuffer;
     StructuredBuffer<PathReservoir> reservoirs;
     RWStructuredBuffer<CellPixel> cellPixels;
-    RWStructuredBuffer<float2> cellSums;    // sum of confidences, number of pixels
-    RWStructuredBuffer<float4> positions;   // stage 2 only
-    RWStructuredBuffer<float4> normals;     // w: distance to the camera
+    RWStructuredBuffer<float2> cellSums;  // sum of confidences, number of pixels
+    RWStructuredBuffer<float4> positions; // w: 0 if there is no surface
+    RWStructuredBuffer<float4> normals;   // w: distance to the camera
 #if USE_CONTROL_VARIATES
     RWStructuredBuffer<float4> albedos;
 #endif
-    void run(uint2 pixel)
+
+    void storeCell(const uint2 pixel, const uint idx)
+    {
+        const PathReservoir reservoir = reservoirs[idx];
+        CellPixel cell;
+        cell.instance = 0xffffffff;
+        cell.normalKey = 0;
+        cell.confidence = reservoir.confidence;
+        cell.weight = luminance(reservoir.integrand) > 0.f ? reservoir.totalWeight : 0.f;
+        if (!(cell.weight < 1e30f))
+            cell.weight = 0.f;
+
+        const HitInfo hit = HitInfo(vbuffer[pixel]);
+        if (hit.isValid() && hit.getType() == HitType::Triangle)
+        {
+            const TriangleHit triangleHit = hit.getTriangleHit();
+            cell.instance = triangleHit.instanceID.index;
+            cell.normalKey = packNormal(gScene.getVertexData(triangleHit).normalW);
+        }
+        cellPixels[idx] = cell;
+    }
+
+    void sumCell(const uint2 pixel, const uint idx)
+    {
+        const CellPixel cell = cellPixels[idx];
+        float2 sum = 0.f;
+        for (uint i = 0; i < kTilePixels; i++)
+        {
+            const uint2 other = getTilePixel(pixel, i);
+            if (any(other >= params.frameDim))
+                continue;
+            const CellPixel otherCell = cellPixels[params.linearizePixel(other)];
+            if (cell.isSameCell(otherCell))
+                sum += float2(otherCell.confidence, 1.f);
+        }
+        cellSums[idx] = sum;
+    }
+
+    void storeSurface(const uint2 pixel, const uint idx)
+    {
+        positions[idx] = 0.f;
+        normals[idx] = 0.f;
+        const HitInfo hit = HitInfo(vbuffer[pixel]);
+        if (!hit.isValid() || hit.getType() != HitType::Triangle)
+            return;
+
+        const VertexData vertex = gScene.getVertexData(hit.getTriangleHit());
+        const float3 fromCamera = vertex.posW - gScene.camera.getPosition();
+        positions[idx] = float4(vertex.posW, 1.f);
+        normals[idx] = float4(vertex.normalW, length(fromCamera));
+#if USE_CONTROL_VARIATES
+        const ShadingData sd = loadShadingData(hit, gScene.camera.getPosition(), normalize(fromCamera));
+        const uint hints = getMaterialInstanceHints(hit, true);
+        let mi = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0), hints);
+        const BSDFProperties bsdf = mi.getProperties(sd);
+        const float3 diffuse = bsdf.diffuseReflectionAlbedo + bsdf.diffuseTransmissionAlbedo;
+        albedos[idx] = float4(diffuse + bsdf.specularReflectionAlbedo + bsdf.specularTransmissionAlbedo, 0.f);
+#endif
+    }
+
+    void run(const uint2 pixel)
     {
         const uint idx = params.linearizePixel(pixel);
-        if (stage == 2)
-        {
-            const HitInfo hit = HitInfo(vbuffer[pixel]); float4 p = 0.f, n = 0.f;
-            if (hit.isValid() && hit.getType() == HitType::Triangle) { const VertexData v = gScene.getVertexData(hit.getTriangleHit()); p = float4(v.posW, 1.f); n = float4(v.normalW, length(v.posW - gScene.camera.getPosition()));
-#if USE_CONTROL_VARIATES
-                const ShadingData sd = loadShadingData(hit, gScene.camera.getPosition(), normalize(v.posW - gScene.camera.getPosition()));
-                let mi = gScene.materials.getMaterialInstance(sd, ExplicitLodTextureSampler(0), getMaterialInstanceHints(hit, true));
-                const BSDFProperties b = mi.getProperties(sd);
-                albedos[idx] = float4(b.diffuseReflectionAlbedo + b.diffuseTransmissionAlbedo + b.specularReflectionAlbedo + b.specularTransmissionAlbedo, 0.f);
-#endif
-            }
-            positions[idx] = p; normals[idx] = n;
-        }
-        else if (stage == 0)
-        {
-            CellPixel c; c.instance = 0xffffffff; c.normalKey = 0;
-            PathReservoir r = reservoirs[idx]; c.confidence = r.confidence; c.weight = luminance(r.integrand) > 0.f ? r.totalWeight : 0.f;
-            if (!(c.weight < 1e30f)) c.weight = 0.f;
-            const HitInfo hit = HitInfo(vbuffer[pixel]);
-            if (hit.isValid() && hit.getType() == HitType::Triangle)
-            {
-                const TriangleHit th = hit.getTriangleHit(); VertexData v = gScene.getVertexData(th);
-                c.instance = th.instanceID.index; c.normalKey = packNormal(v.normalW);
-            }
-            cellPixels[idx] = c;
-        }
+        if (stage == 0)
+            storeCell(pixel, idx);
+        else if (stage == 1)
+            sumCell(pixel, idx);
         else
-        {
-            const CellPixel c = cellPixels[idx]; float2 s = 0.f; const uint2 t = pixel / kTile * kTile;
-            for (uint i = 0; i < kTile * kTile; i++)
-            {
-                const uint2 q = t + uint2(i % kTile, i / kTile); if (any(q >= params.frameDim)) continue;
-                const CellPixel o = cellPixels[params.linearizePixel(q)]; if (o.instance == c.instance && o.normalKey == c.normalKey) s += float2(o.confidence, 1.f);
-            }
-            cellSums[idx] = s;
-        }
+            storeSurface(pixel, idx);
     }
 };
-cbuffer CB { CreateReuseCells gCreateReuseCells; }
+
+cbuffer CB
+{
+    CreateReuseCells gCreateReuseCells;
+}
+
 [shader("raygeneration")]
-void rayGen() { gCreateReuseCells.run(DispatchRaysIndex().xy); }
+void rayGen()
+{
+    gCreateReuseCells.run(DispatchRaysIndex().xy);
+}

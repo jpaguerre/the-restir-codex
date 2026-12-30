@@ -1,12 +1,26 @@
-# Confidence cap of ReSTIR BDPT: static error, and lag behind a moving light (settled start) -> results/dyncap
-import sys,json; sys.path.insert(0,'tools'); import numpy as np,run,bench,metrics; from img import relmse,load
-E=run.R/'results/dyncap'; s=sys.argv[1]; st,_=bench.step(s); r=metrics.ref(s,'BDPT'); em=load(run.R/'results/dn'/s/'guide1/x_a00.VB.emissive.0.exr').max(-1)>0
-for h in (1,2,5,10,20):
-    f=lambda c,i:E/s/f'h{h:02d}_{c}_0{i}.A.output.0.exr'
-    if not f('L',1).exists():
-        rc,t,x=run.run(run.R/f'scenes/anim/{s}.pyscene','BDPT','dyn',f'h{h:02d}',E/s,extra={'Mcap':h},step=st,timeout=100,warm=64,hold=64,dirs2=[1,-1],conds=['','L'],reps=2)
-        if rc: print(h,rc,x[-300:])
-    o=[]
-    for c in 'SL':
-        X=[metrics.frame(str(f(c,i)),'BDPT') for i in (0,1)]; o+=[np.mean([relmse(x,r) for x in X]),np.mean([np.minimum(x,50)[~em].mean()/np.minimum(r,50)[~em].mean() for x in X])]
-    print(s,'cap',h,'static relMSE %.3f ratio %.2f | light relMSE %.3f ratio %.2f'%tuple(o),flush=True)
+"""Confidence limit of ReSTIR BDPT: static error, and lag behind a moving light. usage: dyncap.py scene"""
+
+import sys
+import metrics, numpy as np, run
+from dyn import render
+from dynm import brightness_ratio, visible_lights
+from img import relmse
+
+scene = sys.argv[1]
+folder = run.ROOT / "results/dyncap" / scene
+reference = metrics.ref(scene, "BDPT")
+lights = visible_lights(scene)
+
+for limit in (1, 2, 5, 10, 20):
+    tag = f"h{limit:02d}"
+    image = lambda condition, i: folder / f"{tag}_{condition}_0{i}.A.output.0.exr"
+    if not image("L", 1).exists():
+        settings = dict(warm=64, hold=64, dirs2=[1, -1], conds=["", "L"], reps=2, timeout=100)
+        code, _, log = render(scene, "BDPT", folder, tag, extra={"Mcap": limit}, **settings)
+        if code:
+            print(limit, code, log[-300:])
+    for condition, label in (("S", "static"), ("L", "moving light")):
+        frames = [metrics.frame(image(condition, i), "BDPT") for i in (0, 1)]
+        error = np.mean([relmse(frame, reference) for frame in frames])
+        ratio = np.mean([brightness_ratio(frame, reference, ~lights) for frame in frames])
+        print(f"{scene} limit {limit}, {label}: relMSE {error:.3f}, ratio {ratio:.2f}", flush=True)

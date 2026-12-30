@@ -460,7 +460,11 @@ float3 pathReconnectionShift(inout ReconnectionData reconnectionData, inout Path
     float totalPdf = mi.evalPdf(secondSd, reconnectionData.secondWo, true);
 
 #if USE_GUIDING
-    if (reconnectionData.secondBSDFComponentType == 4) { lobeSpecificBsdf = totalBsdf; lobeSpecificPdf = totalPdf > 0.f ? gPathTracer.guidedPdf(secondSd, reconnectionData.secondWo, totalPdf) : 0.f; }
+    if (reconnectionData.secondBSDFComponentType == kGuidedComponent)
+    {
+        lobeSpecificBsdf = totalBsdf;
+        lobeSpecificPdf = gPathTracer.getGuidedPdf(secondSd, reconnectionData.secondWo, totalPdf);
+    }
 #endif
     // TODO: this could probably also be placed in a better location.
     if (reconnectionData.pathLength > 2 && !any(totalBsdf > 0.0f))
@@ -513,7 +517,8 @@ float3 pathReconnectionShift(inout ReconnectionData reconnectionData, inout Path
     // print("Final Irradiance", reconnectionData.irradiance);
     // print("Dst Jacobian", dstJacobian);
 #if USE_MUTATIONS
-    if (reconnectionData.pathLength > 3) path.thp *= reconnectionData.thirdWeight;
+    if (reconnectionData.pathLength > 3)
+        path.thp *= reconnectionData.thirdWeight;
 #endif
     return misWeight * path.thp * reconnectionData.irradiance;
 }

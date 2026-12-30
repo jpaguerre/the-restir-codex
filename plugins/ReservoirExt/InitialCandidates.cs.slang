@@ -63,7 +63,8 @@ struct InitialCandidates
         existingReservoir.subPixel = selected ? path.reconnection.subPixel : existingReservoir.subPixel;
         existingReservoir.confidence = 1.0f;
 #if USE_CONTROL_VARIATES
-        cvCurr[reservoirIdx] = float4(path.reservoir.color / kSamplesPerPixel + (isFirstSample ? float3(0.f) : cvCurr[reservoirIdx].xyz), 0.f);
+        const float3 previousSum = isFirstSample ? float3(0.f) : cvCurr[reservoirIdx].xyz;
+        cvCurr[reservoirIdx] = float4(path.reservoir.color / kSamplesPerPixel + previousSum, 0.f);
 #endif
         currReservoirs[reservoirIdx] = existingReservoir;
 

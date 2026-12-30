@@ -62,12 +62,18 @@ struct GatherTemporalResampling
 
     Texture2D<PackedHitInfo> vbuffer;
 #if USE_CONTROL_VARIATES
-    // Spatiotemporal control variates [Shi et al. 2026], reimplemented from the publication and the released code. Pinhole camera,
-    // previous sample rounded to the nearest pixel.
+    // Spatiotemporal control variates [Shi et al. 2026], reimplemented from the publication and the released code,
+    // for a pinhole camera. The previous sample is rounded to the nearest pixel.
     RWStructuredBuffer<float4> cvCurr;
     StructuredBuffer<float4> cvPrev;
     StructuredBuffer<float4> normals;       // w: distance to the camera, 0 if there is no surface
     StructuredBuffer<float4> prevNormals;
+
+    static bool isSimilarSurface(const float4 a, const float4 b)
+    {
+        const bool isSurface = a.w != 0.f && b.w != 0.f;
+        return isSurface && dot(a.xyz, b.xyz) >= 0.5f && abs(a.w - b.w) <= 0.1f * a.w;
+    }
 #endif
 
     /** Runs the path tracer for a single pixel.
@@ -116,10 +122,13 @@ struct GatherTemporalResampling
             ReconnectionData prevReconnection = prevReconnectionData[reservoirIdx];
             ReconnectionData currReconnection = currReconnectionData[reservoirIdx];
 #if USE_CONTROL_VARIATES
-            const float2 cvCoord = gatherHelper.getFloatingCoords(); const bool cvInside = params.validateIntegerPixelBounds(int2(cvCoord)) && all(cvCoord >= 0.f);
-            const uint cvIdx = cvInside ? params.linearizePixel(uint2(cvCoord)) : 0; const float4 cvN = normals[reservoirIdx], cvO = prevNormals[cvIdx];
-            if (!cvInside || cvN.w == 0.f || cvO.w == 0.f || dot(cvN.xyz, cvO.xyz) < 0.5f || abs(cvN.w - cvO.w) > 0.1f * cvN.w) return;   // No reuse
-            float3 cvToPrev = 0.f;
+            const float2 prevCoord = gatherHelper.getFloatingCoords();
+            if (!params.validateIntegerPixelBounds(int2(prevCoord)) || any(prevCoord < 0.f))
+                return;
+            const uint cvPrevIdx = params.linearizePixel(uint2(prevCoord));
+            if (!isSimilarSurface(normals[reservoirIdx], prevNormals[cvPrevIdx]))
+                return;
+            float3 cvShiftedCurr = 0.f; // contribution of the current sample to the previous pixel
 #endif
 
             float currSampleMIS = 0.0f;
@@ -141,7 +150,8 @@ struct GatherTemporalResampling
                 // TODO: This check is only necessary if the secondaryPathJacobian ever equals 0... is that ever possible?
                 m2 = isnan(m2) ? 0.0f : m2;
 #if USE_CONTROL_VARIATES
-                if (m2 > 0.f) cvToPrev = shiftedCurr.radiance * shiftedJacobian;
+                if (m2 > 0.f)
+                    cvShiftedCurr = shiftedCurr.radiance * shiftedJacobian;
 #endif
 
                 currSampleMIS = (m1 + m2 == 0.0f) ? 0.0f : m1 / (m1 + m2);
@@ -178,12 +188,20 @@ struct GatherTemporalResampling
             bool prevSelected = dstReservoir.addSampleFromReservoir(sg, prevSampleMIS, prevPHat, shiftedJacobian, prevReservoir);
             dstReconnectionData = prevSelected ? prevReconnection : dstReconnectionData;
 #if USE_CONTROL_VARIATES
-            const float Wc = currReservoir.computeUCW(), Wp = prevReservoir.computeUCW(), Mc = currReservoir.confidence, Mp = prevReservoir.confidence;
-            const float3 moved = prevSampleMIS * prevPHat * shiftedJacobian; const float w1 = any(prevPHat > 0.f) ? prevSampleMIS : 1.f;
             // Previous estimate plus an unbiased estimate of the difference between the two pixels
-            const float3 updated = cvPrev[cvIdx].xyz + Wp * (moved - w1 * prevReservoir.integrand) + Wc * currSampleMIS * (currReservoir.integrand - cvToPrev);
-            const float3 cv = (Mc * cvCurr[reservoirIdx].xyz + Mp * updated) / (Mc + Mp);
-            if (all(isfinite(cv))) cvCurr[reservoirIdx] = float4(cv, 0.f);
+            const float3 cvShiftedPrev = prevSampleMIS * prevPHat * shiftedJacobian;
+            const float cvPrevMIS = any(prevPHat > 0.f) ? prevSampleMIS : 1.f;
+            const float3 prevDifference = cvShiftedPrev - cvPrevMIS * prevReservoir.integrand;
+            const float3 currDifference = currReservoir.integrand - cvShiftedCurr;
+            float3 updated = cvPrev[cvPrevIdx].xyz + prevReservoir.computeUCW() * prevDifference;
+            updated += currReservoir.computeUCW() * currSampleMIS * currDifference;
+
+            const float currWeight = currReservoir.confidence;
+            const float prevWeight = prevReservoir.confidence;
+            const float3 weighted = currWeight * cvCurr[reservoirIdx].xyz + prevWeight * updated;
+            const float3 cv = weighted / (currWeight + prevWeight);
+            if (all(isfinite(cv)))
+                cvCurr[reservoirIdx] = float4(cv, 0.f);
 #endif
         }
 

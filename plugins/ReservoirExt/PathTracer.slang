@@ -84,24 +84,74 @@ struct PathTracer
     static const bool kUseHairMaterial = USE_HAIR_MATERIAL;
 
 #if USE_GUIDING
-    // With guiding, every scattering event without a delta lobe is labelled as component 4 and has the density
-    // alpha * guide + (1 - alpha) * BSDF, where alpha = 0.5 if the cell has a model and 0 otherwise. The MIS weights between light sampling and
-    // scattering use the density of the BSDF alone, so that they do not depend on the model, which changes in each frame.
+    // Cells with a model sample the guide and the BSDF with probability 1/2 each. The MIS weights of light sampling
+    // use the density of the BSDF alone, since the model changes in each frame.
     StructuredBuffer<uint> guideKeys;
     StructuredBuffer<GuideModel> guideModels;
-    bool findGuide(const ShadingData sd, out GuideModel m)
+
+    /// Finds the model of the cell of a surface point. Returns false if there is none.
+    bool findGuide(const ShadingData sd, out GuideModel model)
     {
-        uint slot, check; guideCell(sd.posW, sd.getOrientedFaceNormal(), sd.materialID, gScene.camera.getPosition(), slot, check); m = {};
-        for (uint i = 0; i < 8; i++, slot = (slot + 1) & (kGuideSlots - 1))
+        model = {};
+        uint slot, check;
+        guideCell(sd.posW, sd.getOrientedFaceNormal(), sd.materialID, gScene.camera.getPosition(), slot, check);
+        for (uint i = 0; i < kGuideProbes; i++)
         {
-            const uint k = guideKeys[slot]; if (k == 0) return false;
-            if (k == check) { m = guideModels[slot]; return dot(m.pi, float4(1.f)) > 0.f; }
+            const uint key = guideKeys[slot];
+            if (key == 0)
+                return false;
+            if (key == check)
+            {
+                model = guideModels[slot];
+                return model.isValid();
+            }
+            slot = nextGuideSlot(slot);
         }
         return false;
     }
-    float guidedPdf(const ShadingData sd, const float3 w, const float bsdfPdf)
+
+    /// Density of a direction with guiding, given the density of the BSDF.
+    float getGuidedPdf(const ShadingData sd, const float3 w, const float bsdfPdf)
     {
-        GuideModel m; return findGuide(sd, m) ? 0.5f * bsdfPdf + 0.5f * guidePdf(m, w) : bsdfPdf;
+        if (!(bsdfPdf > 0.f))
+            return 0.f;
+        GuideModel model;
+        return findGuide(sd, model) ? 0.5f * bsdfPdf + 0.5f * guidePdf(model, w) : bsdfPdf;
+    }
+
+    /// Replaces a sample of the BSDF by one of the mixture. Returns false for delta events, which are not guided.
+    bool sampleGuided(
+        inout ShadingData sd,
+        const IMaterialInstance mi,
+        inout SampleGenerator sg,
+        inout BSDFSample result,
+        inout bool valid
+    )
+    {
+        GuideModel model;
+        const bool isNonDelta = (mi.getLobeTypes(sd) & (uint)LobeType::NonDelta) != 0;
+        const bool hasGuide = isNonDelta && findGuide(sd, model);
+        if (hasGuide && sampleNext1D(sg) < 0.5f)
+        {
+            const float u = sampleNext1D(sg);
+            result.wo = guideSample(model, u, sampleNext2D(sg));
+        }
+        else if (!valid || result.isLobe(LobeType::Delta))
+        {
+            if (hasGuide)
+                result.weight *= 2.f; // the delta event was sampled with probability 1/2
+            return false;
+        }
+
+        sd.mtl.setLobeMask(0xF);
+        const float bsdfPdf = mi.evalPdf(sd, result.wo, true);
+        const float3 f = mi.eval(sd, result.wo, sg);
+        result.pdf = hasGuide ? 0.5f * bsdfPdf + 0.5f * guidePdf(model, result.wo) : bsdfPdf;
+        valid = bsdfPdf > 0.f && result.pdf > 0.f && any(f > 0.f);
+        result.weight = valid ? f / result.pdf : float3(0.f);
+        const bool isReflection = dot(sd.faceN, result.wo) * dot(sd.faceN, sd.V) > 0.f;
+        result.lobeType = uint(isReflection ? LobeType::DiffuseReflection : LobeType::DiffuseTransmission);
+        return true;
     }
 #endif
     /** Types of samplable lights.
@@ -360,18 +410,7 @@ struct PathTracer
         sd.mtl.setLobeMask(1);
         bool valid = mi.sample(sd, path.sg, result, true);
 #if USE_GUIDING
-        GuideModel gm; const bool nonDelta = (mi.getLobeTypes(sd) & (uint)LobeType::NonDelta) != 0; const bool guided = nonDelta && findGuide(sd, gm);
-        const bool useGuide = guided && sampleNext1D(path.sg) < 0.5f; bool mixture = false;
-        if (useGuide) { const float u = sampleNext1D(path.sg); result.wo = guideSample(gm, u, sampleNext2D(path.sg)); valid = true; mixture = true; }
-        else if (valid && !result.isLobe(LobeType::Delta)) mixture = true;
-        else if (guided) result.weight *= 2.f;     // Delta event, sampled with probability 1/2
-        if (mixture)
-        {
-            sd.mtl.setLobeMask(0xF); const float b = mi.evalPdf(sd, result.wo, true); const float3 f = mi.eval(sd, result.wo, path.sg);
-            result.pdf = guided ? 0.5f * b + 0.5f * guidePdf(gm, result.wo) : b; valid = b > 0.f && result.pdf > 0.f && any(f > 0.f);
-            result.weight = valid ? f / result.pdf : float3(0.f);
-            result.lobeType = uint(dot(sd.faceN, result.wo) * dot(sd.faceN, sd.V) > 0.f ? LobeType::DiffuseReflection : LobeType::DiffuseTransmission);
-        }
+        const bool isGuidedEvent = sampleGuided(sd, mi, path.sg, result, valid);
 #endif
         path.pdf = result.pdf; // Lobe-specific PDF.
 
@@ -393,7 +432,8 @@ struct PathTracer
         }
 
 #if USE_GUIDING
-        if (mixture) componentType = 4;
+        if (isGuidedEvent)
+            componentType = kGuidedComponent;
 #endif
         // If we're at the first or second vertex, we care about which lobe was sampled.
         if (path.getVertexIndex() == 1)
@@ -906,6 +946,7 @@ struct PathTracer
         else if (path.getVertexIndex() == 3)
         {
             path.reconnection.secondaryPathJacobian *= prevScatterPdf;
+            // print("Second Scatter Pdf", prevScatterPdf);
 #if USE_MUTATIONS
             path.reconnection.thirdHit = path.hit;
 #endif
@@ -1190,10 +1231,12 @@ struct PathTracer
 #if USE_MUTATIONS
                                 if (ls.lightType == (uint)LightType::Emissive)
                                 {
-                                    TriangleHit th;
                                     const uint2 ids = gScene.lightCollection.getSceneMeshPrimID(ls.triangleId);
-                                    th.instanceID.index = ids.x; th.primitiveIndex = ids.y; th.barycentrics = ls.barycentrics;
-                                    path.reservoir.selectedReconnection.thirdHit = HitInfo(th);
+                                    TriangleHit triangle;
+                                    triangle.instanceID.index = ids.x;
+                                    triangle.primitiveIndex = ids.y;
+                                    triangle.barycentrics = ls.barycentrics;
+                                    path.reservoir.selectedReconnection.thirdHit = HitInfo(triangle);
                                 }
 #endif
 
@@ -1397,7 +1440,11 @@ struct PathTracer
         // print("Total Scatter PDF", totalScatterPdf);
 
 #if USE_GUIDING
-        if (reconnectionData.firstBSDFComponentType == 4) { lobeScatterBsdf = totalScatterBsdf; lobeScatterPdf = totalScatterPdf > 0.f ? guidedPdf(sd, nextDir, totalScatterPdf) : 0.f; }
+        if (reconnectionData.firstBSDFComponentType == kGuidedComponent)
+        {
+            lobeScatterBsdf = totalScatterBsdf;
+            lobeScatterPdf = getGuidedPdf(sd, nextDir, totalScatterPdf);
+        }
 #endif
         path.dir = nextDir;
         path.pdf = lobeScatterPdf;

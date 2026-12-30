@@ -52,7 +52,8 @@ struct CandidateReservoir
 
         this.totalWeight += sampleWeight;
 #if USE_CONTROL_VARIATES
-        const float3 sampleColor = sampleMIS * sampleIntegrand; this.color += all(isfinite(sampleColor)) ? sampleColor : float3(0.f);
+        const float3 sampleColor = sampleMIS * sampleIntegrand;
+        this.color += all(isfinite(sampleColor)) ? sampleColor : float3(0.f);
 #endif
         // print("Added Weight", sampleWeight);
 

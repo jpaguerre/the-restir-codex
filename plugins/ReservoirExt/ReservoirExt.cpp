@@ -60,6 +60,7 @@ namespace
     const std::string kSplatGuidingFile = "RenderPasses/ReservoirExt/SplatGuiding.rt.slang";
     const std::string kFitGuidingFile = "RenderPasses/ReservoirExt/FitGuiding.cs.slang";
     const uint32_t kGuideSlots = 1u << 18; // Must match Guiding.slang
+    const float kInitialControlVariateVariance = 30.f;
     const std::string kPathGuiding = "pathGuiding";
     const std::string kMutateReservoirsFile = "RenderPasses/ReservoirExt/MutateReservoirs.rt.slang";
     // Resolve ReSTIR
@@ -143,7 +144,7 @@ namespace
     const std::string kStochasticCandidates = "stochasticCandidates";
     const std::string kStochasticCanonical = "stochasticCanonical";
     const std::string kMutations = "mutations";
-    const std::string kNeighborSelection = "neighborSelection"; // 0 uniform, 1 compatibility-guided, 2 histogram stratification
+    const std::string kNeighborSelection = "neighborSelection"; // 0 uniform, 1 compatibility-guided, 2 histogram, 3 control variates
     const std::string kNeighborCount = "neighborCount";
     const std::string kPoolSize = "poolSize";
     const std::string kGatherRadius = "gatherRadius";
@@ -443,7 +444,7 @@ void ReservoirExt::execute(RenderContext* pRenderContext, const RenderData& rend
     mVarsChanged = false;
 
     if (mReSTIRParams.neighborSelection > 0) prepareGBuffer(pRenderContext, renderData);
-    if (mParams.frameCount == 0) mVarF = 30.f;
+    if (mParams.frameCount == 0) mControlVariateVariance = kInitialControlVariateVariance;
 
     // Initial candidate generation for canonical samples.
     initialCandidateGeneration(pRenderContext, renderData);
@@ -866,7 +867,8 @@ ReservoirExt::TracePass::TracePass(ref<Device> pDevice, const std::string& filen
     ProgramDesc desc;
     desc.addShaderModules(pScene->getShaderModules());
     desc.addShaderLibrary(filename);
-    desc.setMaxPayloadSize(defines.count("USE_MUTATIONS") && defines.at("USE_MUTATIONS") == "1" ? 700 : 500); // Mutations store more data per path.
+    const bool useMutations = defines.count("USE_MUTATIONS") && defines.at("USE_MUTATIONS") == "1";
+    desc.setMaxPayloadSize(useMutations ? 700 : 500); // This is conservative. Mutations store more data per path.
     desc.setMaxAttributeSize(pScene->getRaytracingMaxAttributeSize());
     desc.setMaxTraceRecursionDepth(1);
     if (!pScene->hasProceduralGeometry()) desc.setRtPipelineFlags(RtPipelineFlags::SkipProceduralPrimitives);
@@ -1081,9 +1083,13 @@ void ReservoirExt::updatePrograms()
         mpSpatialResamplingPass = std::make_unique<TracePass>(mpDevice, kSpatialResamplingFile, "spatialResampling", "", mpScene, defines, globalTypeConformances);
     mpSpatialResamplingPass->prepareProgram(mpDevice, defines);
 
+    // Passes of the additional methods
     auto prepareExtra = [&](std::unique_ptr<TracePass>& pass, const std::string& file, const std::string& name)
     {
-        if (!pass) pass = std::make_unique<TracePass>(mpDevice, file, name, "", mpScene, defines, globalTypeConformances);
+        if (!pass)
+        {
+            pass = std::make_unique<TracePass>(mpDevice, file, name, "", mpScene, defines, globalTypeConformances);
+        }
         pass->prepareProgram(mpDevice, defines);
     };
     if (mReSTIRParams.neighborSelection > 0)
@@ -1441,6 +1447,7 @@ void ReservoirExt::preparePathTracer(const RenderData& renderData)
                 std::vector<uint8_t> zero(size_t(size) * count, 0);
                 return mpDevice->createStructuredBuffer(size, count, flags, MemoryType::DeviceLocal, zero.data(), false);
             };
+            // Sizes of the structures in Guiding.slang
             mpGuideKeys = make(4, kGuideSlots);
             mpGuideKeysRead = make(4, kGuideSlots);
             mpGuideStats = make(4, 16 * kGuideSlots);
@@ -1783,7 +1790,10 @@ void ReservoirExt::prepareGBuffer(RenderContext* pRenderContext, const RenderDat
     const auto flags = ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess;
     if (!mpPositions || mpPositions->getElementCount() != n)
     {
-        auto make = [&](uint32_t size, uint32_t count) { return mpDevice->createStructuredBuffer(size, count, flags, MemoryType::DeviceLocal, nullptr, false); };
+        auto make = [&](uint32_t size, uint32_t count)
+        {
+            return mpDevice->createStructuredBuffer(size, count, flags, MemoryType::DeviceLocal, nullptr, false);
+        };
         mpPositions = make(16, n);
         mpNormals = make(16, n);
         mpPrevNormals = make(16, n);
@@ -1792,17 +1802,21 @@ void ReservoirExt::prepareGBuffer(RenderContext* pRenderContext, const RenderDat
         mpCvPrev = make(16, n);
         mpSortedPixels = make(4, blocks.x * blocks.y * 256);
         mpClusters = make(8, n);
-        for (auto& b : {mpPrevNormals, mpCvPrev, mpCvCurr}) pRenderContext->clearUAV(b->getUAV().get(), uint4(0));
-        mVarF = 30.f;
+        for (auto& buffer : {mpPrevNormals, mpCvPrev, mpCvCurr})
+        {
+            pRenderContext->clearUAV(buffer->getUAV().get(), uint4(0));
+        }
+        mControlVariateVariance = kInitialControlVariateVariance;
     }
-    if (mReSTIRParams.neighborSelection != 1 && mReSTIRParams.neighborSelection != 3) return;
+    // Histogram stratification does not use the positions and the normals
+    if (mReSTIRParams.neighborSelection == 2) return;
     auto cells = mpCreateReuseCellsPass->pVars->getRootVar()["CB"]["gCreateReuseCells"];
     cells["params"].setBlob(mParams);
     cells["vbuffer"] = renderData.getTexture(kInputVBuffer);
     cells["positions"] = mpPositions;
     cells["normals"] = mpNormals;
     if (mReSTIRParams.neighborSelection == 3) cells["albedos"] = mpAlbedos;
-    cells["stage"] = 2u;
+    cells["stage"] = 2u; // G-buffer; see CreateReuseCells.rt.slang
     tracePass(pRenderContext, renderData, *mpCreateReuseCellsPass);
 }
 
@@ -2235,11 +2249,15 @@ void ReservoirExt::guidedSpatialResampling(RenderContext* pRenderContext, const 
     if (mReSTIRParams.neighborSelection == 3)
     {
         // Weight of the central pixel, from the expected variances, as in the released code
-        mVarF += 1.f;
-        const float k = (mVarF + 1.f) / mVarF, N = 0.8f * std::min(mReSTIRParams.neighborCount, 4u);
-        mVarF = mVarF * (k / (k + N)) * (k / (k + N)) + N * (mVarF + 1.f) / ((k + N) * (k + N));
+        float& variance = mControlVariateVariance;
+        variance += 1.f;
+        const float importance = (variance + 1.f) / variance;
+        const float neighbors = 0.8f * std::min(mReSTIRParams.neighborCount, 4u);
+        const float total = importance + neighbors;
+        const float centralShare = importance / total;
+        variance = variance * centralShare * centralShare + neighbors * (variance + 1.f) / (total * total);
         std::swap(mpCvCurr, mpCvPrev);
-        var["centralImportance"] = k;
+        var["centralImportance"] = importance;
         var["albedos"] = mpAlbedos;
         var["cvPrev"] = mpCvPrev;
         var["cvCurr"] = mpCvCurr;

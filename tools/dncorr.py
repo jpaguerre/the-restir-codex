@@ -1,23 +1,58 @@
-# Spatial and temporal correlation of the noisy error at the end of the camera motion -> results/dn/corr_motion.json
-import sys,json; sys.argv=['x']; sys.path.insert(0,'tools'); import numpy as np,metrics,run; from metrics import frame,ref,corr; from scipy.ndimage import uniform_filter
+"""Correlation of the error of the noisy frames after the camera motion -> results/dn/corr_motion.json.
+
+Also prints its rank correlation with the gain of the denoisers."""
+
+import json
+import metrics, numpy as np
 from concurrent.futures import ProcessPoolExecutor
-D=run.R/'results/dn'; ME=['PT','GI','FG','FGPLUS','COND','CONDU','GRPT','GRPTU','SPLATB','AREAPT','GATHER','HIST','BDPT','GDPT']; L=np.float32([.2126,.7152,.0722])
-def one(a):
-    s,me=a; r=ref(s,me)@L; o=[]
-    for q in 'bc':
-        f=sorted((D/s/me).glob(f'x_{q}??.A.output.0.exr'))[-1]; e=(frame(str(f),me)@L-r)/(r+.01); e=np.clip(e,*np.percentile(e,[.5,99.5])); e=e-uniform_filter(e,65); o.append((corr(e),corr(e,1)))
-    return a,np.mean(o,0).tolist()
-if __name__=='__main__':
-    S=['veach-ajar','kitchen','bistro','coffee']; J={}
-    with ProcessPoolExecutor(5) as e:
-        for (s,m),v in e.map(one,[(s,m) for s in S for m in ME]): J.setdefault(s,{})[m]=v
-    (D/'corr_motion.json').write_text(json.dumps(J))
-    for m in ME: print(f'{m:7s}',' '.join(f'{J[s][m][0]:.3f}/{J[s][m][1]:.3f}' for s in S))
-    from scipy.stats import rankdata
-    M=[m for m in ME if m not in('GRPTU','CONDU')]; rd=lambda s,m:json.loads((D/'m'/f'{s}_{m}.json').read_text())
-    for k in('optix','svgf'):
-        for w in(0,1):
-            o=[]
-            for s in S:
-                n=np.log([rd(s,m)['noisy']['m']['relmse'] for m in M]); a=rankdata([J[s][m][w] for m in M]); b=rankdata(np.log([rd(s,m)[k]['m']['relmse'] for m in M])-n); r=np.corrcoef([a,b,rankdata(n)]); o.append((round(float(r[0,1]),2),round(float((r[0,1]-r[0,2]*r[1,2])/np.sqrt((1-r[0,2]**2)*(1-r[1,2]**2))),2)))
-            print(k,('9x9','3x3')[w],'(rank corr with gain, partial)',o)
+from correlation import partial_correlation
+from dnlib import FOLDER
+from names import DENOISING_SCENES, STUDY_METHODS
+from scipy.ndimage import uniform_filter
+from scipy.stats import rankdata
+
+
+def measure(task):
+    """Mean over both motions of the correlation within 9 x 9 and 3 x 3 pixels."""
+    scene, method = task
+    reference = metrics.ref(scene, method)
+    correlations = []
+    for sequence in "bc":
+        last = sorted((FOLDER / scene / method).glob(f"x_{sequence}??.A.output.0.exr"))[-1]
+        error = metrics.relative_error(metrics.frame(last, method), reference)
+        error = error - uniform_filter(error, 65)
+        correlations.append((metrics.corr(error), metrics.corr(error, 1)))
+    return task, np.mean(correlations, 0).tolist()
+
+
+def motion_errors(scene, methods, name):
+    """relMSE after the motion of the noisy (name: noisy) or filtered images (optix, svgf)."""
+    files = [FOLDER / "m" / f"{scene}_{method}.json" for method in methods]
+    return np.array([json.loads(file.read_text())[name]["m"]["relmse"] for file in files])
+
+
+def main():
+    results = {scene: {} for scene in DENOISING_SCENES}
+    with ProcessPoolExecutor(5) as pool:
+        tasks = [(scene, method) for scene in DENOISING_SCENES for method in STUDY_METHODS]
+        for (scene, method), value in pool.map(measure, tasks):
+            results[scene][method] = value
+    (FOLDER / "corr_motion.json").write_text(json.dumps(results))
+    for method in STUDY_METHODS:
+        print(f"{method:7s}", *["{:.3f}/{:.3f}".format(*results[s][method]) for s in DENOISING_SCENES])
+
+    methods = [method for method in STUDY_METHODS if method not in ("GRPTU", "CONDU")]
+    for name in ("optix", "svgf"):
+        for k, window in enumerate(("9x9", "3x3")):
+            values = []
+            for scene in DENOISING_SCENES:
+                noise = np.log(motion_errors(scene, methods, "noisy"))
+                gain = rankdata(np.log(motion_errors(scene, methods, name)) - noise)
+                correlation = rankdata([results[scene][method][k] for method in methods])
+                partial = partial_correlation(correlation, gain, rankdata(noise))
+                values.append((partial_correlation(correlation, gain), partial))
+            print(name, window, "(rank correlation with the gain, partial)", values)
+
+
+if __name__ == "__main__":
+    main()
