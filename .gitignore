@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+/packman/
+/logs/
+/tools/py310/
+/tools/denoise/dn.dll
+/tools/denoise/dn.exp
+/tools/denoise/dn.lib
+/scenes/*
+!/scenes/anim/
+/output/
+/results/

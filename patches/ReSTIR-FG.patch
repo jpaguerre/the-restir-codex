@@ -1,0 +1,13 @@
+diff --git a/Source/RenderPasses/ReSTIR_FG/ReSTIR_FG.cpp b/Source/RenderPasses/ReSTIR_FG/ReSTIR_FG.cpp
+index 2b67bcf..7ec7ed2 100644
+--- a/Source/RenderPasses/ReSTIR_FG/ReSTIR_FG.cpp
++++ b/Source/RenderPasses/ReSTIR_FG/ReSTIR_FG.cpp
+@@ -201,6 +201,8 @@ void ReSTIR_FG::parseProperties(const Properties& props)
+             mUseDynamicPhotonDispatchCount = value;
+         else if (key == kPropsNumDispatchedPhotons)
+             mNumDispatchedPhotons = value;
++        else if (key == "RenderMode") // survey harness: expose the existing UI option to scripts
++            mRenderMode = (RenderMode)(uint)value;
+         else if (key == kPropsUseLambertianDiffuseBRDF)
+             mUseLambertianDiffuse = value;
+         else

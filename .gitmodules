@@ -1,0 +1,30 @@
+[submodule "methods/ReSTIR-PT-Enhanced"]
+	path = methods/ReSTIR-PT-Enhanced
+	url = https://github.com/jpaguerre/ReSTIR-PT-Enhanced.git
+[submodule "methods/Reservoir-Splatting"]
+	path = methods/Reservoir-Splatting
+	url = https://github.com/jpaguerre/Reservoir-Splatting.git
+[submodule "methods/PSMS-ReSTIR"]
+	path = methods/PSMS-ReSTIR
+	url = https://github.com/jpaguerre/PSMS-ReSTIR.git
+[submodule "methods/Area-ReSTIR"]
+	path = methods/Area-ReSTIR
+	url = https://github.com/jpaguerre/Area-ReSTIR.git
+[submodule "methods/ReSTIR-BDPT"]
+	path = methods/ReSTIR-BDPT
+	url = https://github.com/jpaguerre/ReSTIR-BDPT.git
+[submodule "methods/ReSTIR-FG"]
+	path = methods/ReSTIR-FG
+	url = https://github.com/jpaguerre/ReSTIR-FG.git
+[submodule "methods/Guided-ReSTIR-FG-Plus"]
+	path = methods/Guided-ReSTIR-FG-Plus
+	url = https://github.com/jpaguerre/Guided-ReSTIR-FG-Plus.git
+[submodule "methods/gradient-restir"]
+	path = methods/gradient-restir
+	url = https://github.com/elite-sheep/gradient-restir.git
+[submodule "methods/conditional-restir"]
+	path = methods/conditional-restir
+	url = https://github.com/NVlabs/conditional-restir-prototype.git
+[submodule "external/optix-dev"]
+	path = external/optix-dev
+	url = https://github.com/NVIDIA/optix-dev.git

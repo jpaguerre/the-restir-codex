@@ -1,0 +1,18 @@
+diff --git a/Source/Mogwai/Extensions/Capture/FrameCapture.cpp b/Source/Mogwai/Extensions/Capture/FrameCapture.cpp
+index 4851733..d34a931 100644
+--- a/Source/Mogwai/Extensions/Capture/FrameCapture.cpp
++++ b/Source/Mogwai/Extensions/Capture/FrameCapture.cpp
+@@ -158,11 +158,9 @@ namespace Mogwai
+ 
+     void FrameCapture::captureOutput(RenderContext* pRenderContext, RenderGraph* pGraph, const uint32_t outputIndex)
+     {
+-        //const std::string outputName = pGraph->getOutputName(outputIndex);
+-        //const std::string basename = getOutputNamePrefix(outputName) + std::to_string(mpRenderer->getGlobalClock().getFrame());
++        const std::string outputName = pGraph->getOutputName(outputIndex);
++        const std::string basename = getOutputNamePrefix(outputName) + std::to_string(mpRenderer->getGlobalClock().getFrame());
+ 
+-        const std::string outputName = "";
+-        const std::string basename = getOutputNamePrefix(outputName);
+ 
+         const ref<Texture> pOutput = pGraph->getOutput(outputIndex)->asTexture();
+         if (!pOutput) FALCOR_THROW("Graph output {} is not a texture", outputName);
