@@ -6,7 +6,7 @@ Code, configurations and measured results of the article
 > José Aguerre, Facultad de Ingeniería, Universidad de la República, Uruguay<br>
 > *Under review at Computational Visual Media (CVM)*
 
-If you use this repository, please cite the article:
+If this repository is useful for your research, please cite the article:
 
 ```bibtex
 @unpublished{aguerre2026restir,
@@ -174,7 +174,14 @@ The scenes are not redistributed here. `tools/scenes.py` downloads them from [Be
 
 ## Licences
 
-Every submodule keeps the licence of its authors; please read it before using the code. In particular, `conditional-restir` is limited to non-commercial use, and the licence file of `gradient-restir` places conditions on the publication of derived code. `ReservoirExt` is derived from Reservoir Splatting and Falcor and carries [their licence](plugins/ReservoirExt/LICENSE.md).
+Our own scripts, scene animations and measured values (`tools/`, `scenes/anim/`, `published/`) are released under the [BSD Zero Clause License](LICENSE): use, change, redistribute or sell them for any purpose, without conditions. A citation is appreciated but not required.
+
+This does not cover material that belongs to others or derives from it:
+
+- every submodule, and the corresponding file in `patches/`, keeps the licence of its authors; please read it before using the code. In particular, `conditional-restir` is limited to non-commercial use, and the licence file of `gradient-restir` places conditions on the publication of derived code;
+- `plugins/ReservoirExt` is derived from Reservoir Splatting and Falcor and carries [their BSD-style licence](plugins/ReservoirExt/LICENSE.md), which permits any use if the notices are kept;
+- the SVGF filter in `tools/denoise/dn.cu` is derived from Falcor and carries the notice at the top of that file;
+- the figures in `docs/figures` belong to the article and are not covered by the licence above.
 
 ## Acknowledgements
 
